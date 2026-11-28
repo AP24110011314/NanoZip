@@ -1,0 +1,104 @@
+cmake_minimum_required(VERSION 3.20)
+project(NanoZip VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+option(NANOZIP_SANITIZE "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(NANOZIP_BUILD_TESTS "Build NanoZip unit and integration tests" ON)
+option(NANOZIP_WERROR "Treat compiler warnings as errors" OFF)
+
+find_package(Threads REQUIRED)
+
+add_library(nanozip_warnings INTERFACE)
+target_compile_options(nanozip_warnings INTERFACE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+if(NANOZIP_WERROR)
+    target_compile_options(nanozip_warnings INTERFACE -Werror)
+endif()
+
+if(NANOZIP_SANITIZE)
+    target_compile_options(nanozip_warnings INTERFACE
+        -fsanitize=address,undefined
+        -fno-omit-frame-pointer
+        -g
+    )
+    target_link_options(nanozip_warnings INTERFACE
+        -fsanitize=address,undefined
+        -fno-omit-frame-pointer
+    )
+endif()
+
+# Core library (pure C++17: never depends on HTTP or CLI)
+add_library(nanozip_core STATIC
+    src/core/errors.cpp
+    src/core/version.cpp
+)
+set_target_properties(nanozip_core PROPERTIES OUTPUT_NAME nanozip)
+target_include_directories(nanozip_core
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(nanozip_core
+    PUBLIC
+        Threads::Threads
+    PRIVATE
+        nanozip_warnings
+)
+
+# CLI + web server executable
+add_executable(nanozip
+    src/cli/main.cpp
+)
+target_include_directories(nanozip
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+target_link_libraries(nanozip
+    PRIVATE
+        nanozip_core
+        nanozip_warnings
+        Threads::Threads
+)
+
+# Tests
+if(NANOZIP_BUILD_TESTS)
+    enable_testing()
+
+    add_library(catch2_amalgamated STATIC
+        third_party/catch2/catch_amalgamated.cpp
+    )
+    target_include_directories(catch2_amalgamated
+        SYSTEM PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/catch2
+    )
+    if(NANOZIP_SANITIZE)
+        target_compile_options(catch2_amalgamated PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(catch2_amalgamated INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+
+    add_executable(nanozip_tests
+        tests/unit/test_smoke.cpp
+    )
+    target_include_directories(nanozip_tests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+    )
+    target_link_libraries(nanozip_tests
+        PRIVATE
+            nanozip_core
+            catch2_amalgamated
+            nanozip_warnings
+    )
+
+    add_test(NAME nanozip_tests COMMAND nanozip_tests)
+endif()

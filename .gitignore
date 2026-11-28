@@ -1,0 +1,32 @@
+# Build directories
+build/
+build-*/
+cmake-build-*/
+
+# macOS / OS files
+.DS_Store
+**/.DS_Store
+*.swp
+*~
+
+# IDE / editor files
+.vscode/
+.idea/
+*.iml
+.clangd/
+compile_commands.json
+
+# NanoZip runtime / user data
+.nanozip/
+
+# Generated compressed outputs (keep test fixtures under tests/data/)
+*.nzip
+*.nzar
+!tests/data/**/*.nzip
+!tests/data/**/*.nzar
+!tests/data/*.nzip
+!tests/data/*.nzar
+
+# Large generated test files
+tests/data/large_100MB*
+tests/data/large_500MB*

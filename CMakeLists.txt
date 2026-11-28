@@ -40,8 +40,11 @@ add_library(nanozip_core STATIC
     src/core/bitio.cpp
     src/core/canonical.cpp
     src/core/codec.cpp
+    src/core/container.cpp
+    src/core/crc32.cpp
     src/core/errors.cpp
     src/core/huffman.cpp
+    src/core/stats.cpp
     src/core/version.cpp
 )
 set_target_properties(nanozip_core PROPERTIES OUTPUT_NAME nanozip)
@@ -59,6 +62,8 @@ target_link_libraries(nanozip_core
 # CLI + web server executable
 add_executable(nanozip
     src/cli/main.cpp
+    src/cli/menu.cpp
+    src/cli/tree_printer.cpp
 )
 target_include_directories(nanozip
     PRIVATE
@@ -94,6 +99,15 @@ if(NANOZIP_BUILD_TESTS)
         tests/unit/test_analyzer.cpp
         tests/unit/test_bitio.cpp
         tests/unit/test_huffman.cpp
+        tests/unit/test_container.cpp
+        tests/fuzz/test_container_fuzz.cpp
+        tests/integration/test_cli.cpp
+    )
+    add_dependencies(nanozip_tests nanozip)
+    target_compile_definitions(nanozip_tests
+        PRIVATE
+            NANOZIP_CLI_PATH="$<TARGET_FILE:nanozip>"
+            NANOZIP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     )
     target_include_directories(nanozip_tests
         PRIVATE

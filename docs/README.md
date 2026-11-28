@@ -6,7 +6,7 @@ NanoZip compresses any file (not just text) into a compact `.nzip` container and
 
 ## Status
 
-Phase 1 (Core Huffman engine) complete; next: Phase 2 (Container, stats, errors, CLI). See `docs/IMPLEMENTATION_PLAN.md` and `docs/DECISIONS.md`.
+Phase 2 (Container, stats, errors, CLI) complete; next: Phase 3 (Scalability and performance). See `docs/IMPLEMENTATION_PLAN.md` and `docs/DECISIONS.md`.
 
 ## Key facts
 

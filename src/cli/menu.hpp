@@ -1,0 +1,28 @@
+#pragma once
+
+#include "cli/tree_printer.hpp"
+#include "nanozip/errors.hpp"
+#include "nanozip/stats.hpp"
+
+#include <ostream>
+#include <string>
+
+namespace nanozip::cli {
+
+[[nodiscard]] int exit_code_for(ErrorCode code) noexcept;
+void print_error(std::ostream& err_out, const Error& err);
+void print_stats(std::ostream& out, const Stats& stats, bool is_decompress = false);
+
+[[nodiscard]] int cmd_compress(const std::string& input_path, const std::string& output_path,
+                               const std::string& algo_str, uint32_t block_kb, bool metadata);
+[[nodiscard]] int cmd_decompress(const std::string& input_path, const std::string& output_path,
+                                 uint64_t max_output_mb);
+[[nodiscard]] int cmd_stats(const std::string& path);
+[[nodiscard]] int cmd_codes(const std::string& input_path, CodesFormat format);
+[[nodiscard]] int cmd_tree(const std::string& input_path);
+[[nodiscard]] int cmd_verify(const std::string& nzip_path);
+[[nodiscard]] int cmd_serve(int port);
+
+[[nodiscard]] int run_interactive_menu();
+
+}  // namespace nanozip::cli

@@ -1,0 +1,376 @@
+#include "cli/menu.hpp"
+
+#include "nanozip/analyzer.hpp"
+#include "nanozip/canonical.hpp"
+#include "nanozip/container.hpp"
+#include "nanozip/huffman.hpp"
+#include "nanozip/nanozip.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+
+namespace nanozip::cli {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::string default_compress_output(const std::string& input_path) {
+    return input_path + ".nzip";
+}
+
+std::string default_decompress_output(const std::string& input_path) {
+    const std::string suffix = ".nzip";
+    if (input_path.size() > suffix.size() &&
+        input_path.compare(input_path.size() - suffix.size(), suffix.size(), suffix) == 0) {
+        return input_path.substr(0, input_path.size() - suffix.size());
+    }
+    return input_path + ".out";
+}
+
+bool is_nzip_file_header(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) {
+        return false;
+    }
+    char magic[4]{};
+    return in.read(magic, 4) && magic[0] == 'N' && magic[1] == 'Z' && magic[2] == 'I' &&
+           magic[3] == 'P';
+}
+
+Result<Frequencies> analyze_file_stream(const std::string& path) {
+    std::error_code ec;
+    if (!fs::exists(path, ec)) {
+        return Result<Frequencies>::failure(ErrorCode::FileNotFound,
+                                            "Input file does not exist: " + path);
+    }
+    if (fs::is_directory(path, ec)) {
+        return Result<Frequencies>::failure(ErrorCode::UnsupportedType,
+                                            "Path is a directory: " + path);
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) {
+        return Result<Frequencies>::failure(ErrorCode::ReadError, "Cannot open file: " + path);
+    }
+    return Analyzer::analyze_stream(in);
+}
+
+std::string trim(const std::string& s) {
+    const auto first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        return "";
+    }
+    const auto last = s.find_last_not_of(" \t\r\n");
+    return s.substr(first, last - first + 1);
+}
+
+std::string prompt_line(const std::string& prompt) {
+    std::cout << prompt << std::flush;
+    std::string line;
+    if (!std::getline(std::cin, line)) {
+        return "";
+    }
+    return trim(line);
+}
+
+}  // namespace
+
+int exit_code_for(ErrorCode code) noexcept {
+    if (code == ErrorCode::Ok) {
+        return 0;
+    }
+    const int raw = static_cast<int>(code);
+    return (raw / 1000) * 10 + (raw % 100);
+}
+
+void print_error(std::ostream& err_out, const Error& err) {
+    err_out << "Error [" << static_cast<int>(err.code) << ' ' << error_name(err.code)
+            << "]: " << err.message << '\n';
+    if (!err.hint.empty()) {
+        err_out << "Hint: " << err.hint << '\n';
+    }
+}
+
+void print_stats(std::ostream& out, const Stats& stats, bool is_decompress) {
+    out << std::fixed << std::setprecision(2);
+    out << "Original size   : " << stats.original_size << " B ("
+        << Stats::format_bytes(stats.original_size) << ")\n";
+    out << "Compressed size : " << stats.compressed_size << " B ("
+        << Stats::format_bytes(stats.compressed_size) << ")\n";
+    out << "Space saved     : " << stats.space_saved << " B (" << stats.percent_saved << "%)\n";
+    out << "Ratio           : " << stats.ratio << "x\n";
+    out << "Bits per byte   : " << stats.bits_per_byte << "\n";
+    out << "Algorithm       : " << Stats::algo_name(stats.algo, stats.stored_fallback) << "\n";
+    out << "Blocks          : " << stats.block_count << " (block size "
+        << Stats::format_bytes(stats.block_size) << ")\n";
+
+    std::ostringstream crc_oss;
+    crc_oss << std::hex << std::setw(8) << std::setfill('0') << stats.orig_crc32;
+    out << "Original CRC-32 : 0x" << crc_oss.str() << "\n";
+
+    if (stats.entropy > 0.0 || stats.original_size > 0) {
+        if (stats.entropy > 0.0) {
+            out << "Entropy         : " << std::setprecision(3) << stats.entropy << " bits/byte\n";
+        }
+        if (stats.avg_code_length > 0.0) {
+            out << "Avg code length : " << std::setprecision(3) << stats.avg_code_length
+                << " bits/byte\n";
+            out << "Efficiency      : " << std::setprecision(1) << (stats.efficiency * 100.0)
+                << "%\n";
+        }
+    }
+    if (stats.has_metadata) {
+        out << "Metadata name   : " << stats.filename << "\n";
+    }
+    if (stats.duration_ms > 0.0) {
+        out << std::setprecision(2) << "Duration        : " << stats.duration_ms << " ms";
+        if (stats.throughput_mbps > 0.0) {
+            out << " (" << stats.throughput_mbps << " MiB/s)";
+        }
+        out << "\n";
+    }
+    if (!is_decompress && stats.stored_fallback && stats.original_size > 0) {
+        out << "Note: File did not shrink (too small or too random); stored without loss.\n";
+    }
+}
+
+int cmd_compress(const std::string& input_path, const std::string& output_path,
+                 const std::string& algo_str, uint32_t block_kb, bool metadata) {
+    CompressOptions opts;
+    if (algo_str == "huffman" || algo_str.empty()) {
+        opts.algo = Algo::Huffman;
+    } else if (algo_str == "stored") {
+        opts.algo = Algo::Stored;
+    } else if (algo_str == "lz77h") {
+        opts.algo = Algo::Lz77h;
+    } else if (algo_str == "auto") {
+        opts.algo = Algo::Adaptive;
+    } else {
+        print_error(std::cerr, Error{ErrorCode::UnsupportedType,
+                                     "Unknown algorithm: " + algo_str,
+                                     "Supported in this build: huffman, stored"});
+        return exit_code_for(ErrorCode::UnsupportedType);
+    }
+
+    if (block_kb < 1 || block_kb > 65536) {
+        print_error(std::cerr,
+                    Error{ErrorCode::SizeLimit, "Block size KB must be between 1 and 65536", ""});
+        return exit_code_for(ErrorCode::SizeLimit);
+    }
+    opts.block_size = block_kb * 1024U;
+    opts.include_metadata = metadata;
+    if (metadata) {
+        opts.filename = fs::path(input_path).filename().string();
+    }
+
+    const std::string out = output_path.empty() ? default_compress_output(input_path) : output_path;
+    auto res = Container::compress_file(input_path, out, opts);
+    if (!res.ok()) {
+        print_error(std::cerr, res.error());
+        return exit_code_for(res.error().code);
+    }
+
+    std::cout << "Compressed -> " << out << "\n\n";
+    print_stats(std::cout, res.value(), false);
+    return 0;
+}
+
+int cmd_decompress(const std::string& input_path, const std::string& output_path,
+                   uint64_t max_output_mb) {
+    DecompressOptions opts;
+    if (max_output_mb > 0) {
+        opts.max_output_bytes = max_output_mb * 1024ULL * 1024ULL;
+    }
+
+    const std::string out =
+        output_path.empty() ? default_decompress_output(input_path) : output_path;
+    auto res = Container::decompress_file(input_path, out, opts);
+    if (!res.ok()) {
+        print_error(std::cerr, res.error());
+        return exit_code_for(res.error().code);
+    }
+
+    std::cout << "Decompressed -> " << out << "\n\n";
+    print_stats(std::cout, res.value(), true);
+    return 0;
+}
+
+int cmd_stats(const std::string& path) {
+    std::error_code ec;
+    if (!fs::exists(path, ec)) {
+        const Error err{ErrorCode::FileNotFound, "File does not exist: " + path, ""};
+        print_error(std::cerr, err);
+        return exit_code_for(err.code);
+    }
+
+    const bool has_nzip_ext =
+        path.size() >= 5 && path.compare(path.size() - 5, 5, ".nzip") == 0;
+    if (has_nzip_ext || is_nzip_file_header(path)) {
+        auto res = Container::inspect_file(path);
+        if (!res.ok()) {
+            print_error(std::cerr, res.error());
+            return exit_code_for(res.error().code);
+        }
+        std::cout << "Archive Statistics: " << path << "\n\n";
+        print_stats(std::cout, res.value(), false);
+        return 0;
+    }
+
+    auto freq_res = analyze_file_stream(path);
+    if (!freq_res.ok()) {
+        print_error(std::cerr, freq_res.error());
+        return exit_code_for(freq_res.error().code);
+    }
+    const Frequencies& freq = freq_res.value();
+    const CodeLengths lengths = HuffmanBuilder::build_length_limited(freq, 15);
+    uint64_t est_bits = 0;
+    for (uint16_t s = 0; s < 256; ++s) {
+        est_bits += freq.counts[s] * static_cast<uint64_t>(lengths[s]);
+    }
+    const uint64_t est_payload = (freq.unique_symbols <= 1) ? 1ULL : ((est_bits + 7ULL) / 8ULL);
+
+    std::cout << "Input Analysis: " << path << "\n\n";
+    std::cout << std::fixed << std::setprecision(3);
+    std::cout << "Size            : " << freq.total_bytes << " B ("
+              << Stats::format_bytes(freq.total_bytes) << ")\n";
+    std::cout << "Unique bytes    : " << freq.unique_symbols << " / 256\n";
+    std::cout << "Entropy         : " << freq.entropy << " bits/byte\n";
+    std::cout << "Estimated bits  : " << est_bits << " bits (~" << est_payload
+              << " B payload before header)\n";
+    return 0;
+}
+
+int cmd_codes(const std::string& input_path, CodesFormat format) {
+    auto freq_res = analyze_file_stream(input_path);
+    if (!freq_res.ok()) {
+        print_error(std::cerr, freq_res.error());
+        return exit_code_for(freq_res.error().code);
+    }
+    const Frequencies& freq = freq_res.value();
+    const CodeLengths lengths = HuffmanBuilder::build_length_limited(freq, 15);
+    auto codes_res = CanonicalCoder::build_codes(lengths);
+    if (!codes_res.ok()) {
+        print_error(std::cerr, codes_res.error());
+        return exit_code_for(codes_res.error().code);
+    }
+    print_codes(std::cout, freq, lengths, codes_res.value(), format);
+    return 0;
+}
+
+int cmd_tree(const std::string& input_path) {
+    auto freq_res = analyze_file_stream(input_path);
+    if (!freq_res.ok()) {
+        print_error(std::cerr, freq_res.error());
+        return exit_code_for(freq_res.error().code);
+    }
+    const Frequencies& freq = freq_res.value();
+    const HuffmanTreeResult tree = HuffmanBuilder::build(freq);
+    print_ascii_tree(std::cout, tree, freq);
+    return 0;
+}
+
+int cmd_verify(const std::string& nzip_path) {
+    auto res = Container::verify_file(nzip_path);
+    if (!res.ok()) {
+        print_error(std::cerr, res.error());
+        return exit_code_for(res.error().code);
+    }
+    const Stats& s = res.value();
+    std::ostringstream crc_oss;
+    crc_oss << std::hex << std::setw(8) << std::setfill('0') << s.orig_crc32;
+    std::cout << "OK: " << nzip_path << " | originalSize=" << s.original_size
+              << " B | blocks=" << s.block_count << " | crc=" << crc_oss.str() << '\n';
+    return 0;
+}
+
+int cmd_serve(int port) {
+    if (port == 5000 || port == 7000) {
+        print_error(std::cerr, Error{ErrorCode::PortReserved,
+                                     "Port " + std::to_string(port) +
+                                         " is reserved by macOS AirPlay Receiver",
+                                     "Use the default port 8080 or another free port."});
+        return exit_code_for(ErrorCode::PortReserved);
+    }
+    std::cout << "Web server (`nanozip serve`) will be available in Phase 4 (default port "
+              << port << ").\n";
+    return 0;
+}
+
+int run_interactive_menu() {
+    while (true) {
+        std::cout << "\n==================================\n"
+                  << "          NANOZIP\n"
+                  << "==================================\n"
+                  << "1. Compress File\n"
+                  << "2. Decompress File\n"
+                  << "3. View Compression Statistics\n"
+                  << "4. Generate Huffman Codes\n"
+                  << "5. Verify File\n"
+                  << "6. Visualize Huffman Tree\n"
+                  << "7. Start Web Interface\n"
+                  << "8. Exit\n\n";
+
+        std::cout << "Choice [1-8]: " << std::flush;
+        std::string choice;
+        if (!std::getline(std::cin, choice)) {
+            std::cout << '\n';
+            return 0;
+        }
+        choice = trim(choice);
+        if (choice.empty()) {
+            continue;
+        }
+
+        if (choice == "1") {
+            const std::string in_path = prompt_line("Input file path: ");
+            if (in_path.empty()) {
+                continue;
+            }
+            const std::string out_path =
+                prompt_line("Output .nzip path (blank for " + default_compress_output(in_path) +
+                            "): ");
+            (void)cmd_compress(in_path, out_path, "huffman", 1024, false);
+        } else if (choice == "2") {
+            const std::string in_path = prompt_line("Input .nzip path: ");
+            if (in_path.empty()) {
+                continue;
+            }
+            const std::string out_path =
+                prompt_line("Output file path (blank for " + default_decompress_output(in_path) +
+                            "): ");
+            (void)cmd_decompress(in_path, out_path, 0);
+        } else if (choice == "3") {
+            const std::string path = prompt_line("File or .nzip path: ");
+            if (!path.empty()) {
+                (void)cmd_stats(path);
+            }
+        } else if (choice == "4") {
+            const std::string path = prompt_line("Input file path: ");
+            if (!path.empty()) {
+                (void)cmd_codes(path, CodesFormat::Table);
+            }
+        } else if (choice == "5") {
+            const std::string path = prompt_line("Input .nzip path: ");
+            if (!path.empty()) {
+                (void)cmd_verify(path);
+            }
+        } else if (choice == "6") {
+            const std::string path = prompt_line("Input file path: ");
+            if (!path.empty()) {
+                (void)cmd_tree(path);
+            }
+        } else if (choice == "7") {
+            (void)cmd_serve(kDefaultPort);
+        } else if (choice == "8") {
+            std::cout << "Goodbye.\n";
+            return 0;
+        } else {
+            std::cout << "Invalid choice '" << choice << "'. Please enter 1-8.\n";
+        }
+    }
+}
+
+}  // namespace nanozip::cli

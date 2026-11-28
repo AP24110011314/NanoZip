@@ -1,22 +1,207 @@
+#include "cli/menu.hpp"
+#include "cli/tree_printer.hpp"
 #include "nanozip/nanozip.hpp"
 
+#include <cstdlib>
 #include <iostream>
 #include <string>
 
+namespace {
+
+void print_help() {
+    std::cout << "NanoZip " << nanozip::version() << " - Small files. Zero loss.\n\n"
+              << "Usage:\n"
+              << "  nanozip                                      Start interactive menu\n"
+              << "  nanozip compress <in> [-o out.nzip] [--algo huffman|stored] [--block-size KB] [--metadata]\n"
+              << "  nanozip decompress <in.nzip> [-o out] [--max-size MB]\n"
+              << "  nanozip stats <file.nzip | file>\n"
+              << "  nanozip codes <file> [--format table|json|csv]\n"
+              << "  nanozip tree <file>\n"
+              << "  nanozip verify <file.nzip>\n"
+              << "  nanozip serve [--port 8080]\n"
+              << "  nanozip --version | --help\n";
+}
+
+bool parse_u32(const std::string& s, uint32_t& out) {
+    if (s.empty()) {
+        return false;
+    }
+    char* end = nullptr;
+    const unsigned long val = std::strtoul(s.c_str(), &end, 10);
+    if (end == s.c_str() || *end != '\0') {
+        return false;
+    }
+    out = static_cast<uint32_t>(val);
+    return true;
+}
+
+bool parse_int(const std::string& s, int& out) {
+    if (s.empty()) {
+        return false;
+    }
+    char* end = nullptr;
+    const long val = std::strtol(s.c_str(), &end, 10);
+    if (end == s.c_str() || *end != '\0') {
+        return false;
+    }
+    out = static_cast<int>(val);
+    return true;
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
-    if (argc > 1) {
-        std::string arg = argv[1];
-        if (arg == "--version" || arg == "-v") {
-            std::cout << "NanoZip " << nanozip::version() << '\n';
-            return 0;
-        }
-        if (arg == "--help" || arg == "-h") {
-            std::cout << "NanoZip " << nanozip::version() << " - Small files. Zero loss.\n"
-                      << "Usage: nanozip [--version] [--help]\n";
-            return 0;
-        }
+    if (argc == 1) {
+        return nanozip::cli::run_interactive_menu();
     }
 
-    std::cout << "NanoZip " << nanozip::version() << " (setup skeleton)\n";
-    return 0;
+    const std::string cmd = argv[1];
+    if (cmd == "--version" || cmd == "-v") {
+        std::cout << "NanoZip " << nanozip::version() << '\n';
+        return 0;
+    }
+    if (cmd == "--help" || cmd == "-h" || cmd == "help") {
+        print_help();
+        return 0;
+    }
+
+    if (cmd == "compress") {
+        std::string input;
+        std::string output;
+        std::string algo = "huffman";
+        uint32_t block_kb = 1024;
+        bool metadata = false;
+
+        for (int i = 2; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
+                output = argv[++i];
+            } else if (arg == "--algo" && i + 1 < argc) {
+                algo = argv[++i];
+            } else if (arg == "--block-size" && i + 1 < argc) {
+                if (!parse_u32(argv[++i], block_kb)) {
+                    std::cerr << "Invalid --block-size value\n";
+                    return 2;
+                }
+            } else if (arg == "--metadata") {
+                metadata = true;
+            } else if (!arg.empty() && arg[0] == '-') {
+                std::cerr << "Unknown option for compress: " << arg << '\n';
+                return 2;
+            } else if (input.empty()) {
+                input = arg;
+            } else {
+                std::cerr << "Unexpected positional argument: " << arg << '\n';
+                return 2;
+            }
+        }
+        if (input.empty()) {
+            std::cerr << "Usage: nanozip compress <input> [-o out.nzip]\n";
+            return 2;
+        }
+        return nanozip::cli::cmd_compress(input, output, algo, block_kb, metadata);
+    }
+
+    if (cmd == "decompress") {
+        std::string input;
+        std::string output;
+        uint32_t max_mb = 0;
+
+        for (int i = 2; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
+                output = argv[++i];
+            } else if (arg == "--max-size" && i + 1 < argc) {
+                if (!parse_u32(argv[++i], max_mb)) {
+                    std::cerr << "Invalid --max-size value\n";
+                    return 2;
+                }
+            } else if (!arg.empty() && arg[0] == '-') {
+                std::cerr << "Unknown option for decompress: " << arg << '\n';
+                return 2;
+            } else if (input.empty()) {
+                input = arg;
+            } else {
+                std::cerr << "Unexpected positional argument: " << arg << '\n';
+                return 2;
+            }
+        }
+        if (input.empty()) {
+            std::cerr << "Usage: nanozip decompress <input.nzip> [-o out]\n";
+            return 2;
+        }
+        return nanozip::cli::cmd_decompress(input, output, max_mb);
+    }
+
+    if (cmd == "stats") {
+        if (argc < 3) {
+            std::cerr << "Usage: nanozip stats <input.nzip | input>\n";
+            return 2;
+        }
+        return nanozip::cli::cmd_stats(argv[2]);
+    }
+
+    if (cmd == "codes") {
+        std::string input;
+        nanozip::cli::CodesFormat format = nanozip::cli::CodesFormat::Table;
+        for (int i = 2; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if (arg == "--format" && i + 1 < argc) {
+                const std::string fmt = argv[++i];
+                if (fmt == "table") {
+                    format = nanozip::cli::CodesFormat::Table;
+                } else if (fmt == "json") {
+                    format = nanozip::cli::CodesFormat::Json;
+                } else if (fmt == "csv") {
+                    format = nanozip::cli::CodesFormat::Csv;
+                } else {
+                    std::cerr << "Unknown format: " << fmt << " (expected table, json, or csv)\n";
+                    return 2;
+                }
+            } else if (!arg.empty() && arg[0] == '-') {
+                std::cerr << "Unknown option for codes: " << arg << '\n';
+                return 2;
+            } else if (input.empty()) {
+                input = arg;
+            }
+        }
+        if (input.empty()) {
+            std::cerr << "Usage: nanozip codes <input> [--format table|json|csv]\n";
+            return 2;
+        }
+        return nanozip::cli::cmd_codes(input, format);
+    }
+
+    if (cmd == "tree") {
+        if (argc < 3) {
+            std::cerr << "Usage: nanozip tree <input>\n";
+            return 2;
+        }
+        return nanozip::cli::cmd_tree(argv[2]);
+    }
+
+    if (cmd == "verify") {
+        if (argc < 3) {
+            std::cerr << "Usage: nanozip verify <input.nzip>\n";
+            return 2;
+        }
+        return nanozip::cli::cmd_verify(argv[2]);
+    }
+
+    if (cmd == "serve") {
+        int port = nanozip::kDefaultPort;
+        for (int i = 2; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if (arg == "--port" && i + 1 < argc) {
+                if (!parse_int(argv[++i], port)) {
+                    std::cerr << "Invalid --port value\n";
+                    return 2;
+                }
+            }
+        }
+        return nanozip::cli::cmd_serve(port);
+    }
+
+    std::cerr << "Unknown command: " << cmd << "\nRun 'nanozip --help' for usage.\n";
+    return 2;
 }

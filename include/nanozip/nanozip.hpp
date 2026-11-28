@@ -1,7 +1,9 @@
 #pragma once
 
+#include "nanozip/container.hpp"
 #include "nanozip/errors.hpp"
 #include "nanozip/huffman.hpp"
+#include "nanozip/stats.hpp"
 
 #include <cstddef>
 #include <cstdint>

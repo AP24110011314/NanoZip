@@ -43,7 +43,11 @@ struct HuffmanTreeResult {
 
 class HuffmanBuilder {
 public:
+    static constexpr uint8_t kDefaultMaxCodeLength = 15;
+
     [[nodiscard]] static HuffmanTreeResult build(const Frequencies& freq);
+    [[nodiscard]] static CodeLengths build_length_limited(
+        const Frequencies& freq, uint8_t max_bits = kDefaultMaxCodeLength);
 };
 
 }  // namespace nanozip

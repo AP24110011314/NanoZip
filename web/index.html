@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NanoZip — Small files. Zero loss.</title>
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/components.css">
+  <link rel="stylesheet" href="/css/pages.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/">
+        <img src="/assets/logo.svg" alt="" width="32" height="32">
+        <span>NanoZip</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a class="nav-link active" href="/">Compress</a>
+        <a class="nav-link" href="/analyze">Huffman Lab</a>
+        <a class="nav-link" href="/history">History</a>
+        <a class="nav-link" href="/benchmark">Benchmark</a>
+        <a class="nav-link" href="/learn">Learn</a>
+        <button id="theme-toggle" class="btn btn-sm" type="button">Dark mode</button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <h1>Small files. Zero loss.</h1>
+      <p>Lossless canonical Huffman compression running locally on your machine with packed binary output and CRC-32 integrity verification.</p>
+    </section>
+
+    <section class="card">
+      <div class="mode-tabs" role="tablist" aria-label="Operation mode">
+        <button class="mode-tab active" type="button" role="tab" aria-selected="true" data-mode="compress">Compress</button>
+        <button class="mode-tab" type="button" role="tab" aria-selected="false" data-mode="decompress">Decompress</button>
+        <button class="mode-tab" type="button" role="tab" aria-selected="false" data-mode="text">Text</button>
+      </div>
+
+      <div id="file-input-section">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a file here or click to select">
+          <p class="dropzone-title">Drag &amp; drop a file here, or click to browse</p>
+          <p class="dropzone-sub">Any file type supported (bytes 0–255). Drop a .nzip file in Decompress mode.</p>
+          <input id="file-input" type="file" class="hidden">
+          <div id="file-pill" class="file-pill hidden">
+            <strong id="selected-file-name"></strong>
+            <span id="selected-file-size" class="mono muted"></span>
+          </div>
+        </div>
+      </div>
+
+      <div id="text-input-section" class="hidden">
+        <label for="text-input" class="muted">Paste text to compress directly to .nzip:</label>
+        <textarea id="text-input" class="text-editor" placeholder="Type or paste text here... (try AAAAABBBBCCCDDE)"></textarea>
+        <p id="text-meta" class="muted mono">0 chars (0 B)</p>
+      </div>
+
+      <details id="options-panel" class="options-panel">
+        <summary>Compression options</summary>
+        <div class="options-grid">
+          <div class="field">
+            <label for="algo-select">Algorithm</label>
+            <select id="algo-select">
+              <option value="auto" selected>Auto (Huffman)</option>
+              <option value="huffman">Canonical Huffman</option>
+              <option value="stored">Stored (no compression)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="block-kb-input">Block size (KiB)</label>
+            <input id="block-kb-input" type="number" min="64" max="16384" step="64" value="1024">
+          </div>
+          <div class="field">
+            <label for="password-input">Password (Phase 7)</label>
+            <input id="password-input" type="password" placeholder="Arrives in Phase 7" disabled>
+          </div>
+        </div>
+      </details>
+
+      <div id="estimate-banner" class="notice notice-info hidden"></div>
+
+      <div class="actions-row">
+        <span id="config-hint" class="muted">Local server · 127.0.0.1</span>
+        <button id="action-btn" class="btn btn-primary" type="button" disabled>Compress Now</button>
+      </div>
+    </section>
+
+    <section id="error-box" class="notice notice-error hidden" role="alert">
+      <strong id="error-message"></strong>
+      <div id="error-hint"></div>
+    </section>
+
+    <section id="progress-card" class="card hidden" aria-live="polite">
+      <div class="progress-header">
+        <div>
+          <strong>Processing…</strong>
+          <span id="progress-stage" class="muted mono">analyzing</span>
+        </div>
+        <span id="progress-pct" class="mono">0%</span>
+      </div>
+      <div id="progress-track" class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+      <div class="actions-row">
+        <span class="muted">Streaming via Server-Sent Events</span>
+        <button id="cancel-btn" class="btn btn-danger btn-sm" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <section id="result-card" class="card hidden" aria-live="polite">
+      <div id="stored-notice" class="notice notice-amber hidden">
+        This file is too small or too random to benefit. NanoZip kept it in stored mode.
+      </div>
+      <div class="stats-grid">
+        <div class="stat-tile">
+          <div class="stat-label">Original</div>
+          <div id="stat-orig" class="stat-value mono">—</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">Compressed</div>
+          <div id="stat-comp" class="stat-value mono">—</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">Space Saved</div>
+          <div id="stat-saved" class="stat-value mono">—</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">Ratio</div>
+          <div id="stat-ratio" class="stat-value mono">—</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">Bits / Byte</div>
+          <div id="stat-bpb" class="stat-value mono">—</div>
+        </div>
+        <div class="stat-tile">
+          <div class="stat-label">Speed</div>
+          <div id="stat-time" class="stat-value mono">—</div>
+        </div>
+      </div>
+
+      <div class="ratio-bars">
+        <div class="ratio-row">
+          <span>Original</span>
+          <div class="ratio-track"><div class="ratio-fill-orig ratio-fill-full"></div></div>
+          <span id="bar-orig-label" class="mono"></span>
+        </div>
+        <div class="ratio-row">
+          <span>Output</span>
+          <div class="ratio-track"><div id="bar-comp-fill" class="ratio-fill-comp"></div></div>
+          <span id="bar-comp-label" class="mono"></span>
+        </div>
+      </div>
+
+      <div id="verify-badge" class="notice notice-success hidden"></div>
+
+      <div class="result-actions">
+        <a id="download-btn" class="btn btn-primary" href="#" download>Download Output</a>
+        <button id="verify-btn" class="btn" type="button">Verify Integrity</button>
+        <a class="btn" href="/analyze">Open in Huffman Lab</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>NanoZip v1.0.0 — Lossless Canonical Huffman Engine</span>
+      <span>Offline · No external CDNs · Localhost only</span>
+    </div>
+  </footer>
+
+  <script type="module" src="/js/pages/home.js"></script>
+</body>
+</html>

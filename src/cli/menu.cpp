@@ -5,6 +5,7 @@
 #include "nanozip/container.hpp"
 #include "nanozip/huffman.hpp"
 #include "nanozip/nanozip.hpp"
+#include "server/http_server.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -298,16 +299,24 @@ int cmd_verify(const std::string& nzip_path) {
     return 0;
 }
 
-int cmd_serve(int port) {
-    if (port == 5000 || port == 7000) {
-        print_error(std::cerr, Error{ErrorCode::PortReserved,
-                                     "Port " + std::to_string(port) +
-                                         " is reserved by macOS AirPlay Receiver",
-                                     "Use the default port 8080 or another free port."});
-        return exit_code_for(ErrorCode::PortReserved);
+int cmd_serve(const nanozip::server::ServerConfig& config) {
+    if (config.host != "127.0.0.1" && config.host != "::1" && config.host != "localhost") {
+        std::cerr << "Warning: Binding to '" << config.host
+                  << "' exposes plain HTTP beyond localhost. Keep passwords/sensitive files off untrusted networks.\n";
     }
-    std::cout << "Web server (`nanozip serve`) will be available in Phase 4 (default port "
-              << port << ").\n";
+
+    nanozip::server::HttpServer srv(config);
+    const Error bind_err = srv.bind();
+    if (!bind_err.ok()) {
+        print_error(std::cerr, bind_err);
+        return exit_code_for(bind_err.code);
+    }
+
+    std::cout << "NanoZip web server running at " << srv.base_url() << '\n'
+              << "Open http://localhost:" << srv.actual_port() << " in your browser.\n"
+              << "Press Ctrl+C to stop.\n"
+              << std::flush;
+    srv.listen_blocking();
     return 0;
 }
 
@@ -375,7 +384,8 @@ int run_interactive_menu() {
                 (void)cmd_tree(path);
             }
         } else if (choice == "7") {
-            (void)cmd_serve(kDefaultPort);
+            auto cfg = nanozip::server::ServerConfig::from_env();
+            (void)cmd_serve(cfg);
         } else if (choice == "8") {
             std::cout << "Goodbye.\n";
             return 0;

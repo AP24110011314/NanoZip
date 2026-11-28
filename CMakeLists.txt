@@ -60,6 +60,32 @@ target_link_libraries(nanozip_core
         nanozip_warnings
 )
 
+# Server / service layer library (depends on nanozip_core, never vice-versa)
+add_library(nanozip_server STATIC
+    src/server/config.cpp
+    src/server/http_server.cpp
+    src/server/job_manager.cpp
+    src/server/logger.cpp
+)
+target_include_directories(nanozip_server
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    SYSTEM PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party
+)
+target_compile_definitions(nanozip_server
+    PRIVATE
+        NANOZIP_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+target_link_libraries(nanozip_server
+    PUBLIC
+        nanozip_core
+        Threads::Threads
+    PRIVATE
+        nanozip_warnings
+)
+
 # CLI + web server executable
 add_executable(nanozip
     src/cli/main.cpp
@@ -70,10 +96,12 @@ target_include_directories(nanozip
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/src
+    SYSTEM PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 target_link_libraries(nanozip
     PRIVATE
+        nanozip_server
         nanozip_core
         nanozip_warnings
         Threads::Threads
@@ -104,6 +132,7 @@ if(NANOZIP_BUILD_TESTS)
         tests/unit/test_scalability.cpp
         tests/fuzz/test_container_fuzz.cpp
         tests/integration/test_cli.cpp
+        tests/integration/test_api.cpp
     )
     add_dependencies(nanozip_tests nanozip)
     target_compile_definitions(nanozip_tests
@@ -115,10 +144,12 @@ if(NANOZIP_BUILD_TESTS)
         PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/include
             ${CMAKE_CURRENT_SOURCE_DIR}/src
+        SYSTEM PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/third_party
     )
     target_link_libraries(nanozip_tests
         PRIVATE
+            nanozip_server
             nanozip_core
             catch2_amalgamated
             nanozip_warnings

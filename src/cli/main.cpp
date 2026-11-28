@@ -1,6 +1,7 @@
 #include "cli/menu.hpp"
 #include "cli/tree_printer.hpp"
 #include "nanozip/nanozip.hpp"
+#include "server/config.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -18,7 +19,7 @@ void print_help() {
               << "  nanozip codes <file> [--format table|json|csv]\n"
               << "  nanozip tree <file>\n"
               << "  nanozip verify <file.nzip>\n"
-              << "  nanozip serve [--port 8080]\n"
+              << "  nanozip serve [--port 8080] [--host 127.0.0.1] [--max-upload MB] [--block-size KB] [--threads N] [--home DIR] [--log info]\n"
               << "  nanozip --version | --help\n";
 }
 
@@ -201,17 +202,45 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "serve") {
-        int port = nanozip::kDefaultPort;
+        auto cfg = nanozip::server::ServerConfig::from_env();
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             if (arg == "--port" && i + 1 < argc) {
-                if (!parse_int(argv[++i], port)) {
+                if (!parse_int(argv[++i], cfg.port)) {
                     std::cerr << "Invalid --port value\n";
                     return 2;
                 }
+            } else if (arg == "--host" && i + 1 < argc) {
+                cfg.host = argv[++i];
+            } else if (arg == "--max-upload" && i + 1 < argc) {
+                uint32_t mb = 0;
+                if (!parse_u32(argv[++i], mb)) {
+                    std::cerr << "Invalid --max-upload value\n";
+                    return 2;
+                }
+                cfg.max_upload_mb = mb;
+            } else if (arg == "--block-size" && i + 1 < argc) {
+                if (!parse_u32(argv[++i], cfg.block_kb)) {
+                    std::cerr << "Invalid --block-size value\n";
+                    return 2;
+                }
+            } else if (arg == "--threads" && i + 1 < argc) {
+                if (!parse_u32(argv[++i], cfg.threads)) {
+                    std::cerr << "Invalid --threads value\n";
+                    return 2;
+                }
+            } else if (arg == "--home" && i + 1 < argc) {
+                cfg.home_dir = argv[++i];
+            } else if (arg == "--web-dir" && i + 1 < argc) {
+                cfg.web_dir = nanozip::server::resolve_web_dir(argv[++i]);
+            } else if (arg == "--log" && i + 1 < argc) {
+                cfg.log_level = nanozip::server::parse_log_level(argv[++i]);
+            } else {
+                std::cerr << "Unknown option for serve: " << arg << '\n';
+                return 2;
             }
         }
-        return nanozip::cli::cmd_serve(port);
+        return nanozip::cli::cmd_serve(cfg);
     }
 
     std::cerr << "Unknown command: " << cmd << "\nRun 'nanozip --help' for usage.\n";

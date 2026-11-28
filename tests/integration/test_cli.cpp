@@ -138,5 +138,17 @@ TEST_CASE("CLI compress, verify, stats, decompress, codes, and tree end-to-end",
     REQUIRE(miss_res.exit_code != 0);
     REQUIRE(miss_res.stdout_str.find("FILE_NOT_FOUND") != std::string::npos);
 
+    // stdin -> stdout pipe round-trip (compress - -o - | decompress - -o -)
+    const fs::path pipe_restored = dir / "pipe_restored.txt";
+    const std::string pipe_cmd = "cat " + shell_quote(english_src.string()) + " | " +
+                                 shell_quote(NANOZIP_CLI_PATH) + " compress - --threads 2 | " +
+                                 shell_quote(NANOZIP_CLI_PATH) + " decompress - -o " +
+                                 shell_quote(pipe_restored.string());
+    REQUIRE(std::system(pipe_cmd.c_str()) == 0);
+    std::ifstream f_pipe(pipe_restored, std::ios::binary);
+    std::ostringstream ss_pipe;
+    ss_pipe << f_pipe.rdbuf();
+    REQUIRE(ss_pipe.str() == ss_orig.str());
+
     fs::remove_all(dir);
 }

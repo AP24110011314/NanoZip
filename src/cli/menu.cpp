@@ -19,10 +19,16 @@ namespace fs = std::filesystem;
 namespace {
 
 std::string default_compress_output(const std::string& input_path) {
+    if (input_path == "-") {
+        return "-";
+    }
     return input_path + ".nzip";
 }
 
 std::string default_decompress_output(const std::string& input_path) {
+    if (input_path == "-") {
+        return "-";
+    }
     const std::string suffix = ".nzip";
     if (input_path.size() > suffix.size() &&
         input_path.compare(input_path.size() - suffix.size(), suffix.size(), suffix) == 0) {
@@ -138,7 +144,7 @@ void print_stats(std::ostream& out, const Stats& stats, bool is_decompress) {
 }
 
 int cmd_compress(const std::string& input_path, const std::string& output_path,
-                 const std::string& algo_str, uint32_t block_kb, bool metadata) {
+                 const std::string& algo_str, uint32_t block_kb, uint32_t threads, bool metadata) {
     CompressOptions opts;
     if (algo_str == "huffman" || algo_str.empty()) {
         opts.algo = Algo::Huffman;
@@ -161,8 +167,9 @@ int cmd_compress(const std::string& input_path, const std::string& output_path,
         return exit_code_for(ErrorCode::SizeLimit);
     }
     opts.block_size = block_kb * 1024U;
-    opts.include_metadata = metadata;
-    if (metadata) {
+    opts.threads = threads;
+    opts.include_metadata = metadata && (input_path != "-");
+    if (opts.include_metadata) {
         opts.filename = fs::path(input_path).filename().string();
     }
 
@@ -173,14 +180,17 @@ int cmd_compress(const std::string& input_path, const std::string& output_path,
         return exit_code_for(res.error().code);
     }
 
-    std::cout << "Compressed -> " << out << "\n\n";
-    print_stats(std::cout, res.value(), false);
+    if (out != "-") {
+        std::cout << "Compressed -> " << out << "\n\n";
+        print_stats(std::cout, res.value(), false);
+    }
     return 0;
 }
 
-int cmd_decompress(const std::string& input_path, const std::string& output_path,
+int cmd_decompress(const std::string& input_path, const std::string& output_path, uint32_t threads,
                    uint64_t max_output_mb) {
     DecompressOptions opts;
+    opts.threads = threads;
     if (max_output_mb > 0) {
         opts.max_output_bytes = max_output_mb * 1024ULL * 1024ULL;
     }
@@ -193,8 +203,10 @@ int cmd_decompress(const std::string& input_path, const std::string& output_path
         return exit_code_for(res.error().code);
     }
 
-    std::cout << "Decompressed -> " << out << "\n\n";
-    print_stats(std::cout, res.value(), true);
+    if (out != "-") {
+        std::cout << "Decompressed -> " << out << "\n\n";
+        print_stats(std::cout, res.value(), true);
+    }
     return 0;
 }
 
@@ -332,7 +344,7 @@ int run_interactive_menu() {
             const std::string out_path =
                 prompt_line("Output .nzip path (blank for " + default_compress_output(in_path) +
                             "): ");
-            (void)cmd_compress(in_path, out_path, "huffman", 1024, false);
+            (void)cmd_compress(in_path, out_path, "huffman", 1024, 0, false);
         } else if (choice == "2") {
             const std::string in_path = prompt_line("Input .nzip path: ");
             if (in_path.empty()) {
@@ -341,7 +353,7 @@ int run_interactive_menu() {
             const std::string out_path =
                 prompt_line("Output file path (blank for " + default_decompress_output(in_path) +
                             "): ");
-            (void)cmd_decompress(in_path, out_path, 0);
+            (void)cmd_decompress(in_path, out_path, 0, 0);
         } else if (choice == "3") {
             const std::string path = prompt_line("File or .nzip path: ");
             if (!path.empty()) {

@@ -3,7 +3,9 @@
 #include "nanozip/errors.hpp"
 #include "nanozip/stats.hpp"
 
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -22,6 +24,32 @@ enum class BlockType : uint8_t {
     SingleSymbol = 2,
     Lz77h = 3
 };
+
+enum class Stage {
+    Analyzing,
+    BuildingTree,
+    Encoding,
+    Writing,
+    Verifying
+};
+
+[[nodiscard]] inline const char* stage_name(Stage stage) noexcept {
+    switch (stage) {
+        case Stage::Analyzing:
+            return "analyzing";
+        case Stage::BuildingTree:
+            return "building-tree";
+        case Stage::Encoding:
+            return "encoding";
+        case Stage::Writing:
+            return "writing";
+        case Stage::Verifying:
+            return "verifying";
+    }
+    return "encoding";
+}
+
+using ProgressCallback = std::function<void(double progress_percent, Stage stage)>;
 
 inline constexpr uint8_t kFormatVersion = 1;
 inline constexpr uint8_t kFlagAllStored = 0x01;
@@ -52,14 +80,20 @@ struct NzipHeader {
 struct CompressOptions {
     Algo algo = Algo::Huffman;
     uint32_t block_size = kDefaultBlockSize;
+    uint32_t threads = 0;  // 0 = auto (hardware_concurrency)
     bool include_metadata = false;
     std::string filename;
     int64_t mtime = 0;
+    ProgressCallback on_progress;
+    std::atomic<bool>* cancel = nullptr;
 };
 
 struct DecompressOptions {
     uint64_t max_output_bytes = 4ULL * 1024ULL * 1024ULL * 1024ULL;  // 4 GiB
     uint32_t max_block_bytes = 64U * 1024U * 1024U;                  // 64 MiB
+    uint32_t threads = 0;  // 0 = auto (hardware_concurrency)
+    ProgressCallback on_progress;
+    std::atomic<bool>* cancel = nullptr;
 };
 
 class Container {

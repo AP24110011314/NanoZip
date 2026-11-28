@@ -45,6 +45,7 @@ add_library(nanozip_core STATIC
     src/core/errors.cpp
     src/core/huffman.cpp
     src/core/stats.cpp
+    src/core/thread_pool.cpp
     src/core/version.cpp
 )
 set_target_properties(nanozip_core PROPERTIES OUTPUT_NAME nanozip)
@@ -100,6 +101,7 @@ if(NANOZIP_BUILD_TESTS)
         tests/unit/test_bitio.cpp
         tests/unit/test_huffman.cpp
         tests/unit/test_container.cpp
+        tests/unit/test_scalability.cpp
         tests/fuzz/test_container_fuzz.cpp
         tests/integration/test_cli.cpp
     )

@@ -29,17 +29,31 @@ Frequencies Analyzer::analyze(const uint8_t* data, std::size_t size) {
         return freq;
     }
 
-    for (std::size_t i = 0; i < size; ++i) {
-        ++freq.counts[data[i]];
+    std::array<uint64_t, 256> c0{};
+    std::array<uint64_t, 256> c1{};
+    std::array<uint64_t, 256> c2{};
+    std::array<uint64_t, 256> c3{};
+
+    std::size_t i = 0;
+    for (; i + 4 <= size; i += 4) {
+        ++c0[data[i]];
+        ++c1[data[i + 1]];
+        ++c2[data[i + 2]];
+        ++c3[data[i + 3]];
     }
-    freq.total_bytes = static_cast<uint64_t>(size);
+    for (; i < size; ++i) {
+        ++c0[data[i]];
+    }
 
     uint16_t unique = 0;
-    for (uint64_t count : freq.counts) {
-        if (count > 0) {
+    for (std::size_t s = 0; s < 256; ++s) {
+        const uint64_t total = c0[s] + c1[s] + c2[s] + c3[s];
+        freq.counts[s] = total;
+        if (total > 0) {
             ++unique;
         }
     }
+    freq.total_bytes = static_cast<uint64_t>(size);
     freq.unique_symbols = unique;
     freq.entropy = compute_entropy(freq.counts, freq.total_bytes);
     return freq;

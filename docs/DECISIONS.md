@@ -43,3 +43,7 @@ This file records resolutions to minor ambiguities or tensions found across the 
 ## D10. Decompression Bomb Default Limit (`SIZE_LIMIT`)
 - **Context:** `ARCHITECTURE.md` §9 and `SECURITY.md` require rejecting crafted headers whose `orig_size` exceeds configured limits without allocating.
 - **Decision:** `DecompressOptions` includes `max_output_bytes` (default `4 GiB` for CLI, configurable via API/CLI/tests) and `max_block_bytes` (default `64 MiB`). Header validation checks these limits before allocating any block or output buffer.
+
+## D11. Cancellation Error Code (`CANCELLED = 4003`)
+- **Context:** `IMPLEMENTATION_PLAN.md` Phase 3 adds a cancellation token in the facade and `API.md` includes job state `cancelled`, while `ARCHITECTURE.md` §9 lists `4001` and `4002`.
+- **Decision:** Add `ErrorCode::Cancelled = 4003` (`"CANCELLED"`) to `errors.hpp` so aborted streaming operations clean up temp files and report cancellation cleanly.

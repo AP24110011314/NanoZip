@@ -38,6 +38,10 @@ public:
     void consume_bits(uint8_t count);
     [[nodiscard]] bool read_bit(uint8_t& out);
 
+    [[nodiscard]] const uint8_t* data() const noexcept { return data_; }
+    [[nodiscard]] std::size_t byte_len() const noexcept { return byte_len_; }
+    [[nodiscard]] uint64_t total_bits() const noexcept { return total_bits_; }
+
 private:
     void refill() noexcept;
 

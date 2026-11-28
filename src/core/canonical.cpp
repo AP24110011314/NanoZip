@@ -192,8 +192,8 @@ Result<std::vector<uint8_t>> DecodeTable::decode(BitReader& reader, uint64_t ori
                                                      "Empty Huffman table for non-empty payload");
     }
 
-    std::vector<uint8_t> out;
-    out.reserve(static_cast<std::size_t>(orig_size));
+    std::vector<uint8_t> out(static_cast<std::size_t>(orig_size));
+    uint8_t* out_ptr = out.data();
 
     if (unique_symbols_ == 1) {
         if (reader.bits_remaining() < orig_size) {
@@ -210,20 +210,95 @@ Result<std::vector<uint8_t>> DecodeTable::decode(BitReader& reader, uint64_t ori
                 return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
                                                              "Corrupt bit in single-symbol data");
             }
-            out.push_back(single_symbol_);
+            out_ptr[i] = single_symbol_;
         }
         return Result<std::vector<uint8_t>>::success(std::move(out));
     }
 
     if (lookup_bits_ > 0) {
-        for (uint64_t i = 0; i < orig_size; ++i) {
+        uint64_t i = 0;
+        const uint8_t lbits = lookup_bits_;
+        const uint32_t mask = (1U << lbits) - 1U;
+        const DecodeEntry* table_ptr = fast_table_.data();
+
+        // Fast path when at least 64 bits remain in the physical BitReader buffer.
+        // We keep our own local bit buffer synced when entering/exiting the fast loop.
+        if (reader.bit_position() == 0 && orig_size > 16 && reader.byte_len() >= 16) {
+            const uint8_t* src = reader.data();
+            const std::size_t byte_len = reader.byte_len();
+            const uint64_t total_bits = reader.total_bits();
+            std::size_t bpos = 0;
+            uint64_t bbuf = 0;
+            uint8_t bcnt = 0;
+            uint64_t bits_consumed = 0;
+
+            // Leave at least 8 bytes + lbits margin before switching to exact tail loop.
+            const std::size_t safe_byte_limit = (byte_len > 8) ? (byte_len - 8) : 0;
+            while (i < orig_size && bpos < safe_byte_limit) {
+                while (bcnt <= 56) {
+                    bbuf = (bbuf << 8) | static_cast<uint64_t>(src[bpos++]);
+                    bcnt = static_cast<uint8_t>(bcnt + 8);
+                }
+                const uint32_t peek = static_cast<uint32_t>(bbuf >> (bcnt - lbits)) & mask;
+                const DecodeEntry entry = table_ptr[peek];
+                if (entry.length == 0 || bits_consumed + entry.length > total_bits) {
+                    return Result<std::vector<uint8_t>>::failure(
+                        ErrorCode::DataCorrupt, "Invalid Huffman code encountered");
+                }
+                out_ptr[i++] = entry.symbol;
+                bcnt = static_cast<uint8_t>(bcnt - entry.length);
+                bits_consumed += entry.length;
+                if (bcnt == 0) {
+                    bbuf = 0;
+                } else {
+                    bbuf &= (1ULL << bcnt) - 1ULL;
+                }
+            }
+
+            // Reconstruct a fresh BitReader at the remaining byte/bit offset for the tail.
+            const std::size_t tail_byte_start = static_cast<std::size_t>(bits_consumed / 8ULL);
+            const uint8_t skip_bits = static_cast<uint8_t>(bits_consumed % 8ULL);
+            const uint64_t tail_total_bits = (total_bits - bits_consumed) + skip_bits;
+            BitReader tail_reader(src + tail_byte_start, byte_len - tail_byte_start,
+                                  tail_total_bits);
+            if (skip_bits > 0) {
+                tail_reader.consume_bits(skip_bits);
+            }
+
+            while (i < orig_size) {
+                const uint64_t rem = tail_reader.bits_remaining();
+                if (rem == 0) {
+                    return Result<std::vector<uint8_t>>::failure(
+                        ErrorCode::Truncated, "Bitstream ended before expected symbol count");
+                }
+                const uint32_t bits = tail_reader.peek_bits(lbits);
+                const DecodeEntry entry = table_ptr[bits];
+                if (entry.length == 0) {
+                    return Result<std::vector<uint8_t>>::failure(
+                        ErrorCode::DataCorrupt, "Invalid Huffman code encountered");
+                }
+                if (entry.length > rem) {
+                    return Result<std::vector<uint8_t>>::failure(
+                        ErrorCode::Truncated, "Bitstream truncated mid-symbol");
+                }
+                tail_reader.consume_bits(entry.length);
+                out_ptr[i++] = entry.symbol;
+            }
+            if (tail_reader.bits_remaining() != 0) {
+                return Result<std::vector<uint8_t>>::failure(
+                    ErrorCode::DataCorrupt, "Unexpected trailing bits after decode");
+            }
+            return Result<std::vector<uint8_t>>::success(std::move(out));
+        }
+
+        while (i < orig_size) {
             const uint64_t rem = reader.bits_remaining();
             if (rem == 0) {
                 return Result<std::vector<uint8_t>>::failure(
                     ErrorCode::Truncated, "Bitstream ended before expected symbol count");
             }
-            const uint32_t bits = reader.peek_bits(lookup_bits_);
-            const DecodeEntry entry = fast_table_[bits];
+            const uint32_t bits = reader.peek_bits(lbits);
+            const DecodeEntry entry = table_ptr[bits];
             if (entry.length == 0) {
                 return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
                                                              "Invalid Huffman code encountered");
@@ -233,7 +308,7 @@ Result<std::vector<uint8_t>> DecodeTable::decode(BitReader& reader, uint64_t ori
                     ErrorCode::Truncated, "Bitstream truncated mid-symbol");
             }
             reader.consume_bits(entry.length);
-            out.push_back(entry.symbol);
+            out_ptr[i++] = entry.symbol;
         }
     } else {
         for (uint64_t i = 0; i < orig_size; ++i) {
@@ -250,7 +325,7 @@ Result<std::vector<uint8_t>> DecodeTable::decode(BitReader& reader, uint64_t ori
                 if (count > 0 && code >= first_code_[len] && code - first_code_[len] < count) {
                     const std::size_t idx =
                         symbol_offsets_[len] + static_cast<std::size_t>(code - first_code_[len]);
-                    out.push_back(sorted_symbols_[idx]);
+                    out_ptr[i] = sorted_symbols_[idx];
                     decoded = true;
                     break;
                 }

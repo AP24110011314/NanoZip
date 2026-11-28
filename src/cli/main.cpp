@@ -12,8 +12,8 @@ void print_help() {
     std::cout << "NanoZip " << nanozip::version() << " - Small files. Zero loss.\n\n"
               << "Usage:\n"
               << "  nanozip                                      Start interactive menu\n"
-              << "  nanozip compress <in> [-o out.nzip] [--algo huffman|stored] [--block-size KB] [--metadata]\n"
-              << "  nanozip decompress <in.nzip> [-o out] [--max-size MB]\n"
+              << "  nanozip compress <in|-> [-o out.nzip|-] [--algo huffman|stored] [--block-size KB] [--threads N] [--metadata]\n"
+              << "  nanozip decompress <in.nzip|-> [-o out|-] [--threads N] [--max-size MB]\n"
               << "  nanozip stats <file.nzip | file>\n"
               << "  nanozip codes <file> [--format table|json|csv]\n"
               << "  nanozip tree <file>\n"
@@ -70,6 +70,7 @@ int main(int argc, char** argv) {
         std::string output;
         std::string algo = "huffman";
         uint32_t block_kb = 1024;
+        uint32_t threads = 0;
         bool metadata = false;
 
         for (int i = 2; i < argc; ++i) {
@@ -83,9 +84,14 @@ int main(int argc, char** argv) {
                     std::cerr << "Invalid --block-size value\n";
                     return 2;
                 }
+            } else if (arg == "--threads" && i + 1 < argc) {
+                if (!parse_u32(argv[++i], threads)) {
+                    std::cerr << "Invalid --threads value\n";
+                    return 2;
+                }
             } else if (arg == "--metadata") {
                 metadata = true;
-            } else if (!arg.empty() && arg[0] == '-') {
+            } else if (arg != "-" && !arg.empty() && arg[0] == '-') {
                 std::cerr << "Unknown option for compress: " << arg << '\n';
                 return 2;
             } else if (input.empty()) {
@@ -96,27 +102,33 @@ int main(int argc, char** argv) {
             }
         }
         if (input.empty()) {
-            std::cerr << "Usage: nanozip compress <input> [-o out.nzip]\n";
+            std::cerr << "Usage: nanozip compress <input|-> [-o out.nzip|-]\n";
             return 2;
         }
-        return nanozip::cli::cmd_compress(input, output, algo, block_kb, metadata);
+        return nanozip::cli::cmd_compress(input, output, algo, block_kb, threads, metadata);
     }
 
     if (cmd == "decompress") {
         std::string input;
         std::string output;
+        uint32_t threads = 0;
         uint32_t max_mb = 0;
 
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
             if ((arg == "-o" || arg == "--output") && i + 1 < argc) {
                 output = argv[++i];
+            } else if (arg == "--threads" && i + 1 < argc) {
+                if (!parse_u32(argv[++i], threads)) {
+                    std::cerr << "Invalid --threads value\n";
+                    return 2;
+                }
             } else if (arg == "--max-size" && i + 1 < argc) {
                 if (!parse_u32(argv[++i], max_mb)) {
                     std::cerr << "Invalid --max-size value\n";
                     return 2;
                 }
-            } else if (!arg.empty() && arg[0] == '-') {
+            } else if (arg != "-" && !arg.empty() && arg[0] == '-') {
                 std::cerr << "Unknown option for decompress: " << arg << '\n';
                 return 2;
             } else if (input.empty()) {
@@ -127,10 +139,10 @@ int main(int argc, char** argv) {
             }
         }
         if (input.empty()) {
-            std::cerr << "Usage: nanozip decompress <input.nzip> [-o out]\n";
+            std::cerr << "Usage: nanozip decompress <input.nzip|-> [-o out|-]\n";
             return 2;
         }
-        return nanozip::cli::cmd_decompress(input, output, max_mb);
+        return nanozip::cli::cmd_decompress(input, output, threads, max_mb);
     }
 
     if (cmd == "stats") {

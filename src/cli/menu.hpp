@@ -14,9 +14,10 @@ void print_error(std::ostream& err_out, const Error& err);
 void print_stats(std::ostream& out, const Stats& stats, bool is_decompress = false);
 
 [[nodiscard]] int cmd_compress(const std::string& input_path, const std::string& output_path,
-                               const std::string& algo_str, uint32_t block_kb, bool metadata);
+                               const std::string& algo_str, uint32_t block_kb,
+                               uint32_t threads, bool metadata);
 [[nodiscard]] int cmd_decompress(const std::string& input_path, const std::string& output_path,
-                                 uint64_t max_output_mb);
+                                 uint32_t threads, uint64_t max_output_mb);
 [[nodiscard]] int cmd_stats(const std::string& path);
 [[nodiscard]] int cmd_codes(const std::string& input_path, CodesFormat format);
 [[nodiscard]] int cmd_tree(const std::string& input_path);

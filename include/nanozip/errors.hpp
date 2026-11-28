@@ -20,7 +20,8 @@ enum class ErrorCode : int {
     UnsupportedType = 3001,
     BadPassword = 3002,
     PortReserved = 4001,
-    UploadTooLarge = 4002
+    UploadTooLarge = 4002,
+    Cancelled = 4003
 };
 
 struct Error {

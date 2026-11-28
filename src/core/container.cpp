@@ -5,14 +5,19 @@
 #include "nanozip/canonical.hpp"
 #include "nanozip/crc32.hpp"
 #include "nanozip/huffman.hpp"
+#include "nanozip/thread_pool.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <iostream>
 #include <limits>
 #include <sstream>
+#include <thread>
 
 namespace nanozip {
 
@@ -22,6 +27,24 @@ namespace {
 
 constexpr uint8_t kMagic[4] = {'N', 'Z', 'I', 'P'};
 constexpr uint8_t kFooter[4] = {'N', 'Z', 'E', 'D'};
+
+uint32_t resolve_threads(uint32_t requested) noexcept {
+    if (requested > 0) {
+        return requested;
+    }
+    const unsigned hw = std::thread::hardware_concurrency();
+    return hw > 0 ? hw : 2U;
+}
+
+bool is_cancelled(const std::atomic<bool>* cancel) noexcept {
+    return cancel != nullptr && cancel->load(std::memory_order_relaxed);
+}
+
+void report_progress(const ProgressCallback& cb, double pct, Stage stage) {
+    if (cb) {
+        cb(std::clamp(pct, 0.0, 100.0), stage);
+    }
+}
 
 void put_u16_le(std::vector<uint8_t>& dst, uint16_t v) {
     dst.push_back(static_cast<uint8_t>(v & 0xFFU));
@@ -86,45 +109,76 @@ std::vector<uint8_t> serialize_header_with_crc(const NzipHeader& h) {
 
 struct EncodedBlockOut {
     BlockType type = BlockType::Stored;
-    std::vector<uint8_t> payload;
+    uint32_t raw_len = 0;
+    std::vector<uint8_t> serialized;  // 9-byte block header + payload
+    std::array<uint64_t, 256> counts{};
+    uint32_t block_crc = 0;
     double weighted_bits = 0.0;
 };
 
-EncodedBlockOut encode_block(const uint8_t* data, std::size_t len, Algo algo) {
+void build_serialized_block(EncodedBlockOut& out, BlockType type, uint32_t raw_len,
+                            const std::vector<uint8_t>& payload) {
+    out.type = type;
+    out.raw_len = raw_len;
+    out.serialized.reserve(Container::kBlockHeaderBytes + payload.size());
+    out.serialized.push_back(static_cast<uint8_t>(type));
+    put_u32_le(out.serialized, raw_len);
+    put_u32_le(out.serialized, static_cast<uint32_t>(payload.size()));
+    out.serialized.insert(out.serialized.end(), payload.begin(), payload.end());
+}
+
+EncodedBlockOut encode_block(const uint8_t* data, std::size_t len, Algo algo,
+                             bool compute_counts_and_crc) {
     EncodedBlockOut out;
     if (len == 0) {
         return out;
     }
 
+    const uint32_t raw_len = static_cast<uint32_t>(len);
+    if (compute_counts_and_crc) {
+        out.block_crc = Crc32::compute(data, len);
+    }
+
     if (algo == Algo::Stored) {
+        if (compute_counts_and_crc) {
+            out.counts = Analyzer::analyze(data, len).counts;
+        }
+        out.serialized.reserve(Container::kBlockHeaderBytes + len);
+        out.serialized.push_back(static_cast<uint8_t>(BlockType::Stored));
+        put_u32_le(out.serialized, raw_len);
+        put_u32_le(out.serialized, raw_len);
+        out.serialized.insert(out.serialized.end(), data, data + len);
         out.type = BlockType::Stored;
-        out.payload.assign(data, data + len);
+        out.raw_len = raw_len;
         out.weighted_bits = static_cast<double>(len) * 8.0;
         return out;
     }
 
     const Frequencies freq = Analyzer::analyze(data, len);
+    if (compute_counts_and_crc) {
+        out.counts = freq.counts;
+    }
 
-    // Single distinct symbol (>1 bytes) uses SingleSymbol block (1 byte payload).
+    // Single distinct symbol (>1 byte) uses SingleSymbol block (1 byte payload).
     if (freq.unique_symbols == 1) {
         if (len > 1) {
-            out.type = BlockType::SingleSymbol;
-            out.payload.push_back(data[0]);
+            build_serialized_block(out, BlockType::SingleSymbol, raw_len,
+                                   std::vector<uint8_t>{data[0]});
             out.weighted_bits = 0.0;
             return out;
         }
-        out.type = BlockType::Stored;
-        out.payload.assign(data, data + len);
+        build_serialized_block(out, BlockType::Stored, raw_len,
+                               std::vector<uint8_t>(data, data + len));
         out.weighted_bits = 8.0;
         return out;
     }
 
-    // Huffman coding (length-limited to 15 bits for 4-bit dense/sparse tables).
+    // Length-limited Huffman (max 15 bits) for 4-bit dense/sparse tables.
     const CodeLengths lengths = HuffmanBuilder::build_length_limited(freq, 15);
     auto codes_res = CanonicalCoder::build_codes(lengths);
     if (!codes_res.ok()) {
-        out.type = BlockType::Stored;
-        out.payload.assign(data, data + len);
+        build_serialized_block(out, BlockType::Stored, raw_len,
+                               std::vector<uint8_t>(data, data + len));
         out.weighted_bits = static_cast<double>(len) * 8.0;
         return out;
     }
@@ -139,70 +193,122 @@ EncodedBlockOut encode_block(const uint8_t* data, std::size_t len, Algo algo) {
 
     const uint64_t bit_count = writer.bit_count();
     if (bit_count > std::numeric_limits<uint32_t>::max()) {
-        out.type = BlockType::Stored;
-        out.payload.assign(data, data + len);
+        build_serialized_block(out, BlockType::Stored, raw_len,
+                               std::vector<uint8_t>(data, data + len));
         out.weighted_bits = static_cast<double>(len) * 8.0;
         return out;
     }
 
     const std::vector<uint8_t>& packed = writer.bytes();
-
-    // Pick dense (128 B) vs sparse (1 + 2 * unique_symbols B).
     const bool use_sparse = (freq.unique_symbols <= 63);
     const std::size_t table_bytes = use_sparse ? (1 + 2 * freq.unique_symbols) : 128;
     const std::size_t huff_payload_len = 1 + table_bytes + 4 + packed.size();
 
-    // Stored-mode fallback if packed payload does not save space.
     if (huff_payload_len >= len) {
-        out.type = BlockType::Stored;
-        out.payload.assign(data, data + len);
+        build_serialized_block(out, BlockType::Stored, raw_len,
+                               std::vector<uint8_t>(data, data + len));
         out.weighted_bits = static_cast<double>(len) * 8.0;
         return out;
     }
 
-    out.type = BlockType::Huffman;
-    out.payload.reserve(huff_payload_len);
-    out.payload.push_back(use_sparse ? 1U : 0U);
+    std::vector<uint8_t> payload;
+    payload.reserve(huff_payload_len);
+    payload.push_back(use_sparse ? 1U : 0U);
 
     if (use_sparse) {
-        out.payload.push_back(static_cast<uint8_t>(freq.unique_symbols - 1));
+        payload.push_back(static_cast<uint8_t>(freq.unique_symbols - 1));
         for (uint16_t sym = 0; sym < 256; ++sym) {
             if (lengths[sym] > 0) {
-                out.payload.push_back(static_cast<uint8_t>(sym));
-                out.payload.push_back(lengths[sym]);
+                payload.push_back(static_cast<uint8_t>(sym));
+                payload.push_back(lengths[sym]);
             }
         }
     } else {
         for (std::size_t i = 0; i < 128; ++i) {
             const uint8_t hi = lengths[2 * i];
             const uint8_t lo = lengths[2 * i + 1];
-            out.payload.push_back(static_cast<uint8_t>((hi << 4U) | (lo & 0x0FU)));
+            payload.push_back(static_cast<uint8_t>((hi << 4U) | (lo & 0x0FU)));
         }
     }
 
-    put_u32_le(out.payload, static_cast<uint32_t>(bit_count));
-    out.payload.insert(out.payload.end(), packed.begin(), packed.end());
+    put_u32_le(payload, static_cast<uint32_t>(bit_count));
+    payload.insert(payload.end(), packed.begin(), packed.end());
+    build_serialized_block(out, BlockType::Huffman, raw_len, payload);
     out.weighted_bits = static_cast<double>(bit_count);
     return out;
 }
 
-void append_block(std::vector<uint8_t>& dst, BlockType type, uint32_t raw_len,
-                  const std::vector<uint8_t>& payload) {
-    dst.push_back(static_cast<uint8_t>(type));
-    put_u32_le(dst, raw_len);
-    put_u32_le(dst, static_cast<uint32_t>(payload.size()));
-    dst.insert(dst.end(), payload.begin(), payload.end());
+// Combine two sequential CRC-32 values: crc(A || B) given crc(A), crc(B), len(B).
+// Uses standard GF(2) matrix exponentiation on the CRC-32 polynomial 0xEDB88320.
+uint32_t gf2_matrix_times(const uint32_t* mat, uint32_t vec) noexcept {
+    uint32_t sum = 0;
+    while (vec != 0) {
+        if ((vec & 1U) != 0U) {
+            sum ^= *mat;
+        }
+        vec >>= 1U;
+        ++mat;
+    }
+    return sum;
 }
 
-Result<NzipHeader> parse_and_validate_header(std::istream& in, uint64_t file_size,
+void gf2_matrix_square(uint32_t* square, const uint32_t* mat) noexcept {
+    for (int n = 0; n < 32; ++n) {
+        square[n] = gf2_matrix_times(mat, mat[n]);
+    }
+}
+
+uint32_t crc32_combine(uint32_t crc1, uint32_t crc2, uint64_t len2) noexcept {
+    if (len2 == 0) {
+        return crc1;
+    }
+    uint32_t odd[32]{};
+    uint32_t even[32]{};
+
+    odd[0] = 0xEDB88320U;
+    uint32_t row = 1;
+    for (int n = 1; n < 32; ++n) {
+        odd[n] = row;
+        row <<= 1U;
+    }
+
+    gf2_matrix_square(even, odd);
+    gf2_matrix_square(odd, even);
+
+    do {
+        gf2_matrix_square(even, odd);
+        if ((len2 & 1ULL) != 0ULL) {
+            crc1 = gf2_matrix_times(even, crc1);
+        }
+        len2 >>= 1ULL;
+        if (len2 == 0) {
+            break;
+        }
+        gf2_matrix_square(odd, even);
+        if ((len2 & 1ULL) != 0ULL) {
+            crc1 = gf2_matrix_times(odd, crc1);
+        }
+        len2 >>= 1ULL;
+    } while (len2 != 0);
+
+    crc1 ^= crc2;
+    return crc1;
+}
+
+Result<NzipHeader> parse_and_validate_header(std::istream& in, bool has_known_size,
+                                             uint64_t file_size,
                                              const DecompressOptions& options) {
-    if (file_size < 4) {
+    if (has_known_size && file_size < 4) {
         return Result<NzipHeader>::failure(ErrorCode::Truncated, "File is too small to be .nzip",
                                            "The file appears empty or truncated.");
     }
 
     uint8_t fixed[Container::kFixedHeaderBytes]{};
     if (!in.read(reinterpret_cast<char*>(fixed), 4)) {
+        if (in.eof()) {
+            return Result<NzipHeader>::failure(ErrorCode::Truncated,
+                                               "Stream is too small to be .nzip");
+        }
         return Result<NzipHeader>::failure(ErrorCode::ReadError, "Failed to read file magic");
     }
     if (std::memcmp(fixed, kMagic, 4) != 0) {
@@ -210,7 +316,7 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, uint64_t file_siz
                                            "Expected NZIP magic header.");
     }
 
-    if (file_size < Container::kMinFileBytes) {
+    if (has_known_size && file_size < Container::kMinFileBytes) {
         return Result<NzipHeader>::failure(ErrorCode::Truncated,
                                            "File is smaller than minimum .nzip size");
     }
@@ -226,7 +332,6 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, uint64_t file_siz
     h.algo = fixed[6];
     h.reserved = fixed[7];
 
-    // FILE_FORMAT.md §8 step 2: version supported; reserved bytes zero.
     if (h.version > kFormatVersion) {
         return Result<NzipHeader>::failure(
             ErrorCode::UnsupportedVersion,
@@ -243,7 +348,6 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, uint64_t file_siz
     h.block_count = get_u32_le(fixed + 20);
     h.orig_crc32 = get_u32_le(fixed + 24);
 
-    // Collect exact header bytes for header CRC-32 calculation.
     std::vector<uint8_t> header_bytes(fixed, fixed + Container::kFixedHeaderBytes);
 
     if ((h.flags & kFlagMetadata) != 0) {
@@ -260,9 +364,10 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, uint64_t file_siz
         }
         header_bytes.insert(header_bytes.end(), len_buf, len_buf + 2);
 
-        if (Container::kFixedHeaderBytes + 2 + name_len + 8 + Container::kHeaderCrcBytes +
-                Container::kFooterBytes >
-            file_size) {
+        if (has_known_size &&
+            Container::kFixedHeaderBytes + 2 + name_len + 8 + Container::kHeaderCrcBytes +
+                    Container::kFooterBytes >
+                file_size) {
             return Result<NzipHeader>::failure(ErrorCode::Truncated,
                                                "File truncated inside metadata");
         }
@@ -288,14 +393,12 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, uint64_t file_siz
     }
     h.header_crc32 = get_u32_le(hcrc_buf);
 
-    // FILE_FORMAT.md §8 step 3: Header CRC verified before trusting any size field.
     const uint32_t computed_hcrc = Crc32::compute(header_bytes);
     if (computed_hcrc != h.header_crc32) {
         return Result<NzipHeader>::failure(ErrorCode::HeaderCorrupt, "Header CRC-32 mismatch",
                                            "The .nzip header is corrupted.");
     }
 
-    // Reject invalid path characters in metadata filename if present.
     if (h.has_metadata) {
         for (unsigned char c : h.filename) {
             if (c == '/' || c == '\\' || c == '\0') {
@@ -305,7 +408,6 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, uint64_t file_siz
         }
     }
 
-    // Check unsupported features (verified after header CRC).
     if ((h.flags & kFlagEncrypted) != 0) {
         return Result<NzipHeader>::failure(ErrorCode::UnsupportedType,
                                            "Encrypted .nzip files require Phase 7 support");
@@ -323,7 +425,6 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, uint64_t file_siz
                                            "Algorithm not yet supported in this version");
     }
 
-    // FILE_FORMAT.md §8 step 4: Size sanity checks before any allocation.
     if (h.orig_size > options.max_output_bytes) {
         return Result<NzipHeader>::failure(
             ErrorCode::SizeLimit,
@@ -351,51 +452,63 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, uint64_t file_siz
             return Result<NzipHeader>::failure(
                 ErrorCode::HeaderCorrupt, "Block count inconsistent with original and block sizes");
         }
-        const uint64_t consumed = header_bytes.size() + Container::kHeaderCrcBytes;
-        const uint64_t remaining = (file_size > consumed) ? (file_size - consumed) : 0ULL;
-        if (remaining < Container::kFooterBytes ||
-            static_cast<uint64_t>(h.block_count) * Container::kBlockHeaderBytes >
-                remaining - Container::kFooterBytes) {
-            return Result<NzipHeader>::failure(ErrorCode::Truncated,
-                                               "File truncated before declared block headers");
+        if (has_known_size) {
+            const uint64_t consumed = header_bytes.size() + Container::kHeaderCrcBytes;
+            const uint64_t remaining = (file_size > consumed) ? (file_size - consumed) : 0ULL;
+            if (remaining < Container::kFooterBytes ||
+                static_cast<uint64_t>(h.block_count) * Container::kBlockHeaderBytes >
+                    remaining - Container::kFooterBytes) {
+                return Result<NzipHeader>::failure(ErrorCode::Truncated,
+                                                   "File truncated before declared block headers");
+            }
         }
     }
 
     return Result<NzipHeader>::success(std::move(h));
 }
 
-Result<std::vector<uint8_t>> decode_block_payload(uint8_t block_type, uint32_t raw_len,
-                                                  const std::vector<uint8_t>& payload) {
+struct DecodedBlockOut {
+    std::vector<uint8_t> data;
+    uint32_t crc = 0;
+};
+
+Result<DecodedBlockOut> decode_block_payload(uint8_t block_type, uint32_t raw_len,
+                                             const std::vector<uint8_t>& payload) {
     if (block_type == static_cast<uint8_t>(BlockType::Stored)) {
         if (payload.size() != raw_len) {
-            return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
-                                                         "Stored block length mismatch");
+            return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
+                                                    "Stored block length mismatch");
         }
-        return Result<std::vector<uint8_t>>::success(payload);
+        DecodedBlockOut out;
+        out.data = payload;
+        out.crc = Crc32::compute(out.data);
+        return Result<DecodedBlockOut>::success(std::move(out));
     }
 
     if (block_type == static_cast<uint8_t>(BlockType::SingleSymbol)) {
         if (payload.size() != 1 || raw_len == 0) {
-            return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
-                                                         "Invalid single-symbol block");
+            return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
+                                                    "Invalid single-symbol block");
         }
-        return Result<std::vector<uint8_t>>::success(std::vector<uint8_t>(raw_len, payload[0]));
+        DecodedBlockOut out;
+        out.data.assign(raw_len, payload[0]);
+        out.crc = Crc32::compute(out.data);
+        return Result<DecodedBlockOut>::success(std::move(out));
     }
 
     if (block_type == static_cast<uint8_t>(BlockType::Huffman)) {
         if (payload.size() < 1 + 4) {
-            return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
-                                                         "Truncated Huffman block header");
+            return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
+                                                    "Truncated Huffman block header");
         }
         const uint8_t table_mode = payload[0];
         std::size_t pos = 1;
         CodeLengths lengths{};
 
         if (table_mode == 0) {
-            // Dense: 128 bytes (256 nibbles, high nibble first)
             if (payload.size() < pos + 128 + 4) {
-                return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
-                                                             "Truncated dense Huffman table");
+                return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
+                                                        "Truncated dense Huffman table");
             }
             for (std::size_t i = 0; i < 128; ++i) {
                 const uint8_t b = payload[pos + i];
@@ -404,89 +517,152 @@ Result<std::vector<uint8_t>> decode_block_payload(uint8_t block_type, uint32_t r
             }
             pos += 128;
         } else if (table_mode == 1) {
-            // Sparse: 1 byte (count - 1), then count * (sym u8, len u8)
             if (payload.size() < pos + 1) {
-                return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
-                                                             "Truncated sparse Huffman count");
+                return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
+                                                        "Truncated sparse Huffman count");
             }
             const uint16_t count = static_cast<uint16_t>(payload[pos++]) + 1U;
             if (count < 2 || payload.size() < pos + static_cast<std::size_t>(count) * 2 + 4) {
-                return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
-                                                             "Invalid sparse Huffman table");
+                return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
+                                                        "Invalid sparse Huffman table");
             }
             std::array<bool, 256> seen{};
             for (uint16_t i = 0; i < count; ++i) {
                 const uint8_t sym = payload[pos++];
                 const uint8_t len = payload[pos++];
                 if (len == 0 || len > 15 || seen[sym]) {
-                    return Result<std::vector<uint8_t>>::failure(
+                    return Result<DecodedBlockOut>::failure(
                         ErrorCode::DataCorrupt, "Invalid or duplicate entry in sparse table");
                 }
                 seen[sym] = true;
                 lengths[sym] = len;
             }
         } else {
-            return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
-                                                         "Unknown Huffman table mode");
+            return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
+                                                    "Unknown Huffman table mode");
         }
 
         uint16_t non_zero = 0;
         for (uint8_t len : lengths) {
             if (len > 15) {
-                return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt,
-                                                             "Code length exceeds 15 bits");
+                return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
+                                                        "Code length exceeds 15 bits");
             }
             if (len > 0) {
                 ++non_zero;
             }
         }
         if (non_zero < 2) {
-            return Result<std::vector<uint8_t>>::failure(
-                ErrorCode::DataCorrupt, "Huffman block must have at least 2 symbols");
+            return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
+                                                    "Huffman block must have at least 2 symbols");
         }
 
         const uint32_t bit_count = get_u32_le(payload.data() + pos);
         pos += 4;
         const std::size_t packed_bytes = (static_cast<std::size_t>(bit_count) + 7U) / 8U;
         if (pos + packed_bytes != payload.size()) {
-            return Result<std::vector<uint8_t>>::failure(
+            return Result<DecodedBlockOut>::failure(
                 ErrorCode::DataCorrupt, "Huffman block payload length mismatches bit count");
         }
 
         auto dt_res = DecodeTable::build(lengths);
         if (!dt_res.ok()) {
-            return Result<std::vector<uint8_t>>::failure(dt_res.error());
+            return Result<DecodedBlockOut>::failure(dt_res.error());
         }
 
         BitReader reader(payload.data() + pos, packed_bytes, bit_count);
-        return dt_res.value().decode(reader, raw_len);
+        auto decoded = dt_res.value().decode(reader, raw_len);
+        if (!decoded.ok()) {
+            return Result<DecodedBlockOut>::failure(decoded.error());
+        }
+
+        DecodedBlockOut out;
+        out.data = std::move(decoded.value());
+        out.crc = Crc32::compute(out.data);
+        return Result<DecodedBlockOut>::success(std::move(out));
     }
 
     if (block_type == static_cast<uint8_t>(BlockType::Lz77h)) {
-        return Result<std::vector<uint8_t>>::failure(ErrorCode::UnsupportedType,
-                                                     "lz77h block type requires Phase 7");
+        return Result<DecodedBlockOut>::failure(ErrorCode::UnsupportedType,
+                                                "lz77h block type requires Phase 7");
     }
 
-    return Result<std::vector<uint8_t>>::failure(ErrorCode::DataCorrupt, "Unknown block type");
+    return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt, "Unknown block type");
 }
 
-Result<Stats> decode_stream(std::istream& in, uint64_t file_size, std::ostream* out_stream,
-                            std::vector<uint8_t>* out_vec, const DecompressOptions& options) {
+Result<Stats> decode_stream(std::istream& in, bool has_known_size, uint64_t file_size,
+                            std::ostream* out_stream, std::vector<uint8_t>* out_vec,
+                            const DecompressOptions& options) {
     const auto t0 = std::chrono::steady_clock::now();
 
-    auto hdr_res = parse_and_validate_header(in, file_size, options);
+    report_progress(options.on_progress, 0.0, Stage::Verifying);
+    auto hdr_res = parse_and_validate_header(in, has_known_size, file_size, options);
     if (!hdr_res.ok()) {
         return Result<Stats>::failure(hdr_res.error());
     }
     const NzipHeader& h = hdr_res.value();
 
+    const uint32_t threads = resolve_threads(options.threads);
+    const std::size_t max_in_flight =
+        (threads <= 1 || h.block_count <= 1) ? 1 : static_cast<std::size_t>(threads) * 2U;
+
+    std::unique_ptr<ThreadPool> pool;
+    if (max_in_flight > 1) {
+        pool = std::make_unique<ThreadPool>(threads);
+    }
+
+    uint64_t compressed_bytes_read = 0;  // tracks payload bytes when !has_known_size
+    if (has_known_size) {
+        const std::streamoff pos = in.tellg();
+        if (pos >= 0) {
+            compressed_bytes_read = static_cast<uint64_t>(pos);
+        }
+    }
+
+    uint64_t total_scheduled = 0;
     uint64_t total_decoded = 0;
     uint32_t running_crc = Crc32::kInitial;
-    std::vector<uint8_t> payload_buf;
+    std::deque<std::future<Result<DecodedBlockOut>>> in_flight;
+
+    auto consume_one = [&]() -> Result<void> {
+        auto res = in_flight.front().get();
+        in_flight.pop_front();
+        if (!res.ok()) {
+            return Result<void>::failure(res.error());
+        }
+        const DecodedBlockOut& blk = res.value();
+        running_crc = crc32_combine(running_crc, blk.crc, blk.data.size());
+        total_decoded += blk.data.size();
+
+        if (out_vec != nullptr) {
+            out_vec->insert(out_vec->end(), blk.data.begin(), blk.data.end());
+        }
+        if (out_stream != nullptr && !blk.data.empty()) {
+            out_stream->write(reinterpret_cast<const char*>(blk.data.data()),
+                              static_cast<std::streamsize>(blk.data.size()));
+            if (!out_stream->good()) {
+                return Result<void>::failure(ErrorCode::WriteError,
+                                             "Failed writing decompressed output");
+            }
+        }
+        return Result<void>::success();
+    };
 
     for (uint32_t b = 0; b < h.block_count; ++b) {
+        if (is_cancelled(options.cancel)) {
+            while (!in_flight.empty()) {
+                in_flight.front().wait();
+                in_flight.pop_front();
+            }
+            return Result<Stats>::failure(ErrorCode::Cancelled, "Operation cancelled");
+        }
+
         uint8_t bh[Container::kBlockHeaderBytes]{};
         if (!in.read(reinterpret_cast<char*>(bh), Container::kBlockHeaderBytes)) {
+            while (!in_flight.empty()) {
+                in_flight.front().wait();
+                in_flight.pop_front();
+            }
             return Result<Stats>::failure(ErrorCode::Truncated, "Truncated block header");
         }
         const uint8_t btype = bh[0];
@@ -494,43 +670,98 @@ Result<Stats> decode_stream(std::istream& in, uint64_t file_size, std::ostream* 
         const uint32_t payload_len = get_u32_le(bh + 5);
 
         if (raw_len == 0 || raw_len > h.block_size || raw_len > options.max_block_bytes ||
-            raw_len > h.orig_size - total_decoded) {
+            raw_len > h.orig_size - total_scheduled) {
+            while (!in_flight.empty()) {
+                in_flight.front().wait();
+                in_flight.pop_front();
+            }
             return Result<Stats>::failure(ErrorCode::DataCorrupt, "Invalid block raw_len");
         }
         if (payload_len > options.max_block_bytes + 512U) {
+            while (!in_flight.empty()) {
+                in_flight.front().wait();
+                in_flight.pop_front();
+            }
             return Result<Stats>::failure(ErrorCode::SizeLimit,
                                           "Block payload exceeds safety limit");
         }
 
-        const std::streamoff cur_pos = in.tellg();
-        if (cur_pos < 0 || static_cast<uint64_t>(cur_pos) + payload_len + Container::kFooterBytes >
-                               file_size) {
-            return Result<Stats>::failure(ErrorCode::Truncated, "File truncated inside block");
+        if (has_known_size) {
+            const std::streamoff cur_pos = in.tellg();
+            if (cur_pos < 0 ||
+                static_cast<uint64_t>(cur_pos) + payload_len + Container::kFooterBytes > file_size) {
+                while (!in_flight.empty()) {
+                    in_flight.front().wait();
+                    in_flight.pop_front();
+                }
+                return Result<Stats>::failure(ErrorCode::Truncated, "File truncated inside block");
+            }
         }
 
-        payload_buf.resize(payload_len);
+        std::vector<uint8_t> payload_buf(payload_len);
         if (payload_len > 0 && !in.read(reinterpret_cast<char*>(payload_buf.data()), payload_len)) {
+            while (!in_flight.empty()) {
+                in_flight.front().wait();
+                in_flight.pop_front();
+            }
             return Result<Stats>::failure(ErrorCode::Truncated, "Failed reading block payload");
         }
 
-        auto block_res = decode_block_payload(btype, raw_len, payload_buf);
-        if (!block_res.ok()) {
-            return Result<Stats>::failure(block_res.error());
-        }
-        const auto& decoded = block_res.value();
-        running_crc = Crc32::update(running_crc, decoded.data(), decoded.size());
-        total_decoded += decoded.size();
+        total_scheduled += raw_len;
+        compressed_bytes_read += Container::kBlockHeaderBytes + payload_len;
 
-        if (out_vec != nullptr) {
-            out_vec->insert(out_vec->end(), decoded.begin(), decoded.end());
-        }
-        if (out_stream != nullptr && !decoded.empty()) {
-            out_stream->write(reinterpret_cast<const char*>(decoded.data()),
-                              static_cast<std::streamsize>(decoded.size()));
-            if (!out_stream->good()) {
-                return Result<Stats>::failure(ErrorCode::WriteError,
-                                              "Failed writing decompressed output");
+        if (pool) {
+            in_flight.push_back(pool->submit(
+                [btype, raw_len, p = std::move(payload_buf)]() mutable {
+                    return decode_block_payload(btype, raw_len, p);
+                }));
+            if (in_flight.size() >= max_in_flight) {
+                auto c_res = consume_one();
+                if (!c_res.ok()) {
+                    while (!in_flight.empty()) {
+                        in_flight.front().wait();
+                        in_flight.pop_front();
+                    }
+                    return Result<Stats>::failure(c_res.error());
+                }
             }
+        } else {
+            auto blk_res = decode_block_payload(btype, raw_len, payload_buf);
+            if (!blk_res.ok()) {
+                return Result<Stats>::failure(blk_res.error());
+            }
+            const DecodedBlockOut& blk = blk_res.value();
+            running_crc = crc32_combine(running_crc, blk.crc, blk.data.size());
+            total_decoded += blk.data.size();
+            if (out_vec != nullptr) {
+                out_vec->insert(out_vec->end(), blk.data.begin(), blk.data.end());
+            }
+            if (out_stream != nullptr && !blk.data.empty()) {
+                out_stream->write(reinterpret_cast<const char*>(blk.data.data()),
+                                  static_cast<std::streamsize>(blk.data.size()));
+                if (!out_stream->good()) {
+                    return Result<Stats>::failure(ErrorCode::WriteError,
+                                                 "Failed writing decompressed output");
+                }
+            }
+        }
+
+        if (h.block_count > 0) {
+            report_progress(options.on_progress,
+                            (static_cast<double>(b + 1) / static_cast<double>(h.block_count)) *
+                                95.0,
+                            Stage::Writing);
+        }
+    }
+
+    while (!in_flight.empty()) {
+        auto c_res = consume_one();
+        if (!c_res.ok()) {
+            while (!in_flight.empty()) {
+                in_flight.front().wait();
+                in_flight.pop_front();
+            }
+            return Result<Stats>::failure(c_res.error());
         }
     }
 
@@ -539,21 +770,26 @@ Result<Stats> decode_stream(std::istream& in, uint64_t file_size, std::ostream* 
                                       "Decoded byte count does not match header orig_size");
     }
 
+    report_progress(options.on_progress, 98.0, Stage::Verifying);
+
     uint8_t footer[Container::kFooterBytes]{};
     if (!in.read(reinterpret_cast<char*>(footer), Container::kFooterBytes) ||
         std::memcmp(footer, kFooter, Container::kFooterBytes) != 0) {
         return Result<Stats>::failure(ErrorCode::Truncated, "Missing or invalid NZED footer");
     }
+    compressed_bytes_read += Container::kFooterBytes;
 
     if (running_crc != h.orig_crc32) {
         return Result<Stats>::failure(ErrorCode::DataCorrupt, "Payload CRC-32 mismatch",
-                                           "The compressed data is corrupted.");
+                                      "The compressed data is corrupted.");
     }
+
+    report_progress(options.on_progress, 100.0, Stage::Verifying);
 
     const auto t1 = std::chrono::steady_clock::now();
     Stats stats;
     stats.original_size = h.orig_size;
-    stats.compressed_size = file_size;
+    stats.compressed_size = has_known_size ? file_size : compressed_bytes_read;
     stats.algo = h.algo;
     stats.block_size = h.block_size;
     stats.block_count = h.block_count;
@@ -568,11 +804,233 @@ Result<Stats> decode_stream(std::istream& in, uint64_t file_size, std::ostream* 
 }
 
 fs::path make_temp_path_for(const fs::path& target) {
-    static uint64_t counter = 0;
-    ++counter;
+    static std::atomic<uint64_t> counter{0};
+    const uint64_t id = ++counter;
     const auto now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
-    return target.string() + ".nanozip.tmp." + std::to_string(now_ns) + "." +
-           std::to_string(counter);
+    return target.string() + ".nanozip.tmp." + std::to_string(now_ns) + "." + std::to_string(id);
+}
+
+Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_size,
+                                      bool has_known_input_size, const fs::path& staging_file,
+                                      const CompressOptions& options) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint32_t block_size = (options.block_size == 0) ? kDefaultBlockSize : options.block_size;
+    const uint32_t threads = resolve_threads(options.threads);
+    const std::size_t max_in_flight =
+        (threads <= 1) ? 1 : static_cast<std::size_t>(threads) * 2U;
+
+    NzipHeader header;
+    header.version = kFormatVersion;
+    header.algo = static_cast<uint8_t>(options.algo);
+    header.block_size = block_size;
+    if (options.include_metadata) {
+        header.flags |= kFlagMetadata;
+        header.has_metadata = true;
+        header.filename = Container::sanitize_filename(options.filename);
+        header.mtime = options.mtime;
+    }
+
+    const std::vector<uint8_t> placeholder = serialize_header_with_crc(header);
+
+    auto cleanup_tmp = [&staging_file]() {
+        std::error_code rm_ec;
+        fs::remove(staging_file, rm_ec);
+    };
+
+    std::fstream out(staging_file,
+                     std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc);
+    if (!out.is_open()) {
+        return Result<Stats>::failure(ErrorCode::WriteError,
+                                     "Cannot create temporary output file");
+    }
+
+    out.write(reinterpret_cast<const char*>(placeholder.data()),
+              static_cast<std::streamsize>(placeholder.size()));
+    if (!out.good()) {
+        cleanup_tmp();
+        return Result<Stats>::failure(ErrorCode::WriteError, "Failed writing output header");
+    }
+
+    std::unique_ptr<ThreadPool> pool;
+    if (max_in_flight > 1) {
+        pool = std::make_unique<ThreadPool>(threads);
+    }
+
+    std::array<uint64_t, 256> total_counts{};
+    uint64_t total_orig = 0;
+    uint32_t block_count = 0;
+    uint32_t orig_crc = Crc32::kInitial;
+    bool all_stored = true;
+    double total_coded_bits = 0.0;
+
+    std::deque<std::future<EncodedBlockOut>> in_flight;
+
+    auto write_completed_block = [&](const EncodedBlockOut& blk) -> Result<void> {
+        if (blk.type != BlockType::Stored) {
+            all_stored = false;
+        }
+        total_coded_bits += blk.weighted_bits;
+        orig_crc = crc32_combine(orig_crc, blk.block_crc, blk.raw_len);
+        for (std::size_t s = 0; s < 256; ++s) {
+            total_counts[s] += blk.counts[s];
+        }
+
+        out.write(reinterpret_cast<const char*>(blk.serialized.data()),
+                  static_cast<std::streamsize>(blk.serialized.size()));
+        if (!out.good()) {
+            return Result<void>::failure(ErrorCode::WriteError, "Failed writing compressed block");
+        }
+        return Result<void>::success();
+    };
+
+    report_progress(options.on_progress, 0.0, Stage::Analyzing);
+
+    while (in.good()) {
+        if (is_cancelled(options.cancel)) {
+            while (!in_flight.empty()) {
+                in_flight.front().wait();
+                in_flight.pop_front();
+            }
+            out.close();
+            cleanup_tmp();
+            return Result<Stats>::failure(ErrorCode::Cancelled, "Operation cancelled");
+        }
+
+        std::vector<uint8_t> block_buf(block_size);
+        in.read(reinterpret_cast<char*>(block_buf.data()),
+                static_cast<std::streamsize>(block_size));
+        const std::streamsize got = in.gcount();
+        if (got <= 0) {
+            break;
+        }
+        const auto ugot = static_cast<std::size_t>(got);
+        block_buf.resize(ugot);
+        total_orig += ugot;
+        ++block_count;
+
+        if (pool) {
+            const Algo algo = options.algo;
+            in_flight.push_back(pool->submit([buf = std::move(block_buf), algo]() {
+                return encode_block(buf.data(), buf.size(), algo, true);
+            }));
+
+            if (in_flight.size() >= max_in_flight) {
+                const EncodedBlockOut blk = in_flight.front().get();
+                in_flight.pop_front();
+                auto w_res = write_completed_block(blk);
+                if (!w_res.ok()) {
+                    while (!in_flight.empty()) {
+                        in_flight.front().wait();
+                        in_flight.pop_front();
+                    }
+                    out.close();
+                    cleanup_tmp();
+                    return Result<Stats>::failure(w_res.error());
+                }
+            }
+        } else {
+            const EncodedBlockOut blk = encode_block(block_buf.data(), ugot, options.algo, true);
+            auto w_res = write_completed_block(blk);
+            if (!w_res.ok()) {
+                out.close();
+                cleanup_tmp();
+                return Result<Stats>::failure(w_res.error());
+            }
+        }
+
+        if (has_known_input_size && known_input_size > 0) {
+            report_progress(
+                options.on_progress,
+                (static_cast<double>(total_orig) / static_cast<double>(known_input_size)) * 95.0,
+                Stage::Encoding);
+        }
+    }
+
+    if (in.bad()) {
+        while (!in_flight.empty()) {
+            in_flight.front().wait();
+            in_flight.pop_front();
+        }
+        out.close();
+        cleanup_tmp();
+        return Result<Stats>::failure(ErrorCode::ReadError, "Failed while reading input stream");
+    }
+
+    while (!in_flight.empty()) {
+        if (is_cancelled(options.cancel)) {
+            while (!in_flight.empty()) {
+                in_flight.front().wait();
+                in_flight.pop_front();
+            }
+            out.close();
+            cleanup_tmp();
+            return Result<Stats>::failure(ErrorCode::Cancelled, "Operation cancelled");
+        }
+        const EncodedBlockOut blk = in_flight.front().get();
+        in_flight.pop_front();
+        auto w_res = write_completed_block(blk);
+        if (!w_res.ok()) {
+            while (!in_flight.empty()) {
+                in_flight.front().wait();
+                in_flight.pop_front();
+            }
+            out.close();
+            cleanup_tmp();
+            return Result<Stats>::failure(w_res.error());
+        }
+    }
+
+    report_progress(options.on_progress, 98.0, Stage::Writing);
+
+    out.write(reinterpret_cast<const char*>(kFooter), Container::kFooterBytes);
+    if (!out.good()) {
+        out.close();
+        cleanup_tmp();
+        return Result<Stats>::failure(ErrorCode::WriteError, "Failed writing footer");
+    }
+
+    header.orig_size = total_orig;
+    header.block_count = block_count;
+    header.orig_crc32 = orig_crc;
+    if (block_count > 0 && all_stored) {
+        header.flags |= kFlagAllStored;
+    }
+
+    const std::vector<uint8_t> final_header = serialize_header_with_crc(header);
+    out.seekp(0, std::ios::beg);
+    out.write(reinterpret_cast<const char*>(final_header.data()),
+              static_cast<std::streamsize>(final_header.size()));
+    out.flush();
+    if (!out.good()) {
+        out.close();
+        cleanup_tmp();
+        return Result<Stats>::failure(ErrorCode::WriteError, "Failed finalizing header");
+    }
+
+    out.seekg(0, std::ios::end);
+    const std::streamoff comp_size = out.tellg();
+    out.close();
+
+    report_progress(options.on_progress, 100.0, Stage::Writing);
+
+    const auto t1 = std::chrono::steady_clock::now();
+    Stats stats;
+    stats.original_size = total_orig;
+    stats.compressed_size = static_cast<uint64_t>(comp_size);
+    stats.entropy = Analyzer::compute_entropy(total_counts, total_orig);
+    stats.avg_code_length =
+        (total_orig > 0) ? (total_coded_bits / static_cast<double>(total_orig)) : 0.0;
+    stats.algo = header.algo;
+    stats.block_size = block_size;
+    stats.block_count = block_count;
+    stats.orig_crc32 = orig_crc;
+    stats.stored_fallback = (block_count > 0 && all_stored) || (options.algo == Algo::Stored);
+    stats.has_metadata = header.has_metadata;
+    stats.filename = header.filename;
+    stats.mtime = header.mtime;
+    stats.duration_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    stats.finalize_derived();
+    return Result<Stats>::success(std::move(stats));
 }
 
 }  // namespace
@@ -600,190 +1058,129 @@ std::string Container::sanitize_filename(const std::string& raw_name) {
 Result<Stats> Container::compress_file(const std::string& input_path,
                                        const std::string& output_path,
                                        const CompressOptions& options) {
-    const auto t0 = std::chrono::steady_clock::now();
-
-    std::error_code ec;
-    if (!fs::exists(input_path, ec)) {
-        return Result<Stats>::failure(ErrorCode::FileNotFound,
-                                     "Input file does not exist: " + input_path);
-    }
-    if (fs::is_directory(input_path, ec)) {
-        return Result<Stats>::failure(
-            ErrorCode::UnsupportedType, "Input path is a directory: " + input_path,
-            "Directory compression requires an archive (Phase 6).");
-    }
-
     if (options.algo == Algo::Lz77h || options.algo == Algo::Adaptive) {
         return Result<Stats>::failure(ErrorCode::UnsupportedType,
                                      "Requested algorithm is not yet supported in this version");
     }
 
-    std::ifstream in(input_path, std::ios::binary);
-    if (!in.is_open()) {
-        return Result<Stats>::failure(ErrorCode::ReadError,
-                                     "Cannot open input file: " + input_path);
+    const bool from_stdin = (input_path == "-");
+    const bool to_stdout = (output_path == "-");
+
+    std::ifstream file_in;
+    uint64_t known_size = 0;
+    bool has_known_size = false;
+
+    if (!from_stdin) {
+        std::error_code ec;
+        if (!fs::exists(input_path, ec)) {
+            return Result<Stats>::failure(ErrorCode::FileNotFound,
+                                         "Input file does not exist: " + input_path);
+        }
+        if (fs::is_directory(input_path, ec)) {
+            return Result<Stats>::failure(
+                ErrorCode::UnsupportedType, "Input path is a directory: " + input_path,
+                "Directory compression requires an archive (Phase 6).");
+        }
+        known_size = fs::file_size(input_path, ec);
+        if (!ec) {
+            has_known_size = true;
+        }
+        file_in.open(input_path, std::ios::binary);
+        if (!file_in.is_open()) {
+            return Result<Stats>::failure(ErrorCode::ReadError,
+                                         "Cannot open input file: " + input_path);
+        }
     }
 
-    const uint32_t block_size = (options.block_size == 0) ? kDefaultBlockSize : options.block_size;
-
-    NzipHeader header;
-    header.version = kFormatVersion;
-    header.algo = static_cast<uint8_t>(options.algo);
-    header.block_size = block_size;
-    if (options.include_metadata) {
-        header.flags |= kFlagMetadata;
-        header.has_metadata = true;
-        header.filename = sanitize_filename(options.filename.empty() ? input_path : options.filename);
-        header.mtime = options.mtime;
+    CompressOptions effective = options;
+    if (effective.include_metadata && effective.filename.empty() && !from_stdin) {
+        effective.filename = input_path;
     }
 
-    const std::vector<uint8_t> placeholder = serialize_header_with_crc(header);
+    const fs::path staging_path =
+        to_stdout ? make_temp_path_for(fs::temp_directory_path() / "nanozip_stdout")
+                  : make_temp_path_for(fs::path(output_path));
 
-    const fs::path out_fs(output_path);
-    const fs::path tmp_fs = make_temp_path_for(out_fs);
+    auto res = compress_stream_to_file(from_stdin ? std::cin : file_in, known_size, has_known_size,
+                                       staging_path, effective);
+    if (!res.ok()) {
+        return res;
+    }
 
-    auto cleanup_tmp = [&tmp_fs]() {
+    if (to_stdout) {
+        std::ifstream staged_in(staging_path, std::ios::binary);
+        std::array<char, 65536> copy_buf{};
+        while (staged_in.good()) {
+            staged_in.read(copy_buf.data(), static_cast<std::streamsize>(copy_buf.size()));
+            const std::streamsize got = staged_in.gcount();
+            if (got > 0) {
+                std::cout.write(copy_buf.data(), got);
+                if (!std::cout.good()) {
+                    staged_in.close();
+                    std::error_code rm_ec;
+                    fs::remove(staging_path, rm_ec);
+                    return Result<Stats>::failure(ErrorCode::WriteError,
+                                                 "Failed writing compressed stream to stdout");
+                }
+            }
+        }
+        std::cout.flush();
+        staged_in.close();
         std::error_code rm_ec;
-        fs::remove(tmp_fs, rm_ec);
-    };
-
-    {
-        std::fstream out(tmp_fs, std::ios::binary | std::ios::in | std::ios::out | std::ios::trunc);
-        if (!out.is_open()) {
-            return Result<Stats>::failure(ErrorCode::WriteError,
-                                         "Cannot create output file: " + output_path);
-        }
-
-        out.write(reinterpret_cast<const char*>(placeholder.data()),
-                  static_cast<std::streamsize>(placeholder.size()));
-        if (!out.good()) {
-            cleanup_tmp();
-            return Result<Stats>::failure(ErrorCode::WriteError, "Failed writing output header");
-        }
-
-        std::vector<uint8_t> block_buf(block_size);
-        std::array<uint64_t, 256> total_counts{};
-        uint64_t total_orig = 0;
-        uint32_t block_count = 0;
-        uint32_t orig_crc = Crc32::kInitial;
-        bool all_stored = true;
-        double total_coded_bits = 0.0;
-
-        while (in.good()) {
-            in.read(reinterpret_cast<char*>(block_buf.data()),
-                    static_cast<std::streamsize>(block_size));
-            const std::streamsize got = in.gcount();
-            if (got <= 0) {
-                break;
-            }
-            const auto ugot = static_cast<std::size_t>(got);
-            total_orig += ugot;
-            ++block_count;
-            orig_crc = Crc32::update(orig_crc, block_buf.data(), ugot);
-
-            for (std::size_t i = 0; i < ugot; ++i) {
-                ++total_counts[block_buf[i]];
-            }
-
-            const EncodedBlockOut enc_block = encode_block(block_buf.data(), ugot, options.algo);
-            if (enc_block.type != BlockType::Stored) {
-                all_stored = false;
-            }
-            total_coded_bits += enc_block.weighted_bits;
-
-            std::vector<uint8_t> serialized_block;
-            serialized_block.reserve(kBlockHeaderBytes + enc_block.payload.size());
-            append_block(serialized_block, enc_block.type, static_cast<uint32_t>(ugot),
-                         enc_block.payload);
-
-            out.write(reinterpret_cast<const char*>(serialized_block.data()),
-                      static_cast<std::streamsize>(serialized_block.size()));
-            if (!out.good()) {
-                cleanup_tmp();
-                return Result<Stats>::failure(ErrorCode::WriteError,
-                                             "Failed writing compressed block");
-            }
-        }
-
-        if (in.bad()) {
-            cleanup_tmp();
-            return Result<Stats>::failure(ErrorCode::ReadError, "Failed while reading input file");
-        }
-
-        out.write(reinterpret_cast<const char*>(kFooter), kFooterBytes);
-        if (!out.good()) {
-            cleanup_tmp();
-            return Result<Stats>::failure(ErrorCode::WriteError, "Failed writing footer");
-        }
-
-        header.orig_size = total_orig;
-        header.block_count = block_count;
-        header.orig_crc32 = orig_crc;
-        if (block_count > 0 && all_stored) {
-            header.flags |= kFlagAllStored;
-        }
-
-        const std::vector<uint8_t> final_header = serialize_header_with_crc(header);
-        out.seekp(0, std::ios::beg);
-        out.write(reinterpret_cast<const char*>(final_header.data()),
-                  static_cast<std::streamsize>(final_header.size()));
-        out.flush();
-        if (!out.good()) {
-            cleanup_tmp();
-            return Result<Stats>::failure(ErrorCode::WriteError, "Failed finalizing header");
-        }
-
-        out.seekg(0, std::ios::end);
-        const std::streamoff comp_size = out.tellg();
-        out.close();
-
-        fs::rename(tmp_fs, out_fs, ec);
-        if (ec) {
-            cleanup_tmp();
-            return Result<Stats>::failure(ErrorCode::WriteError,
-                                         "Failed moving output file into place: " + ec.message());
-        }
-
-        const auto t1 = std::chrono::steady_clock::now();
-        Stats stats;
-        stats.original_size = total_orig;
-        stats.compressed_size = static_cast<uint64_t>(comp_size);
-        stats.entropy = Analyzer::compute_entropy(total_counts, total_orig);
-        stats.avg_code_length =
-            (total_orig > 0) ? (total_coded_bits / static_cast<double>(total_orig)) : 0.0;
-        stats.algo = header.algo;
-        stats.block_size = block_size;
-        stats.block_count = block_count;
-        stats.orig_crc32 = orig_crc;
-        stats.stored_fallback = (block_count > 0 && all_stored) || (options.algo == Algo::Stored);
-        stats.has_metadata = header.has_metadata;
-        stats.filename = header.filename;
-        stats.mtime = header.mtime;
-        stats.duration_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        stats.finalize_derived();
-        return Result<Stats>::success(std::move(stats));
+        fs::remove(staging_path, rm_ec);
+        return res;
     }
+
+    std::error_code ec;
+    fs::rename(staging_path, fs::path(output_path), ec);
+    if (ec) {
+        std::error_code rm_ec;
+        fs::remove(staging_path, rm_ec);
+        return Result<Stats>::failure(ErrorCode::WriteError,
+                                     "Failed moving output file into place: " + ec.message());
+    }
+    return res;
 }
 
 Result<Stats> Container::decompress_file(const std::string& input_path,
                                          const std::string& output_path,
                                          const DecompressOptions& options) {
-    std::error_code ec;
-    if (!fs::exists(input_path, ec)) {
-        return Result<Stats>::failure(ErrorCode::FileNotFound,
-                                     "Input file does not exist: " + input_path);
+    const bool from_stdin = (input_path == "-");
+    const bool to_stdout = (output_path == "-");
+
+    std::ifstream file_in;
+    uint64_t fsize = 0;
+    bool has_known_size = false;
+
+    if (!from_stdin) {
+        std::error_code ec;
+        if (!fs::exists(input_path, ec)) {
+            return Result<Stats>::failure(ErrorCode::FileNotFound,
+                                         "Input file does not exist: " + input_path);
+        }
+        file_in.open(input_path, std::ios::binary | std::ios::ate);
+        if (!file_in.is_open()) {
+            return Result<Stats>::failure(ErrorCode::ReadError,
+                                         "Cannot open input file: " + input_path);
+        }
+        const std::streamoff fsize_off = file_in.tellg();
+        if (fsize_off < 0) {
+            return Result<Stats>::failure(ErrorCode::ReadError, "Cannot determine input file size");
+        }
+        fsize = static_cast<uint64_t>(fsize_off);
+        has_known_size = true;
+        file_in.seekg(0, std::ios::beg);
     }
 
-    std::ifstream in(input_path, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
-        return Result<Stats>::failure(ErrorCode::ReadError,
-                                     "Cannot open input file: " + input_path);
+    std::istream& in_stream = from_stdin ? std::cin : file_in;
+
+    if (to_stdout) {
+        auto res = decode_stream(in_stream, has_known_size, fsize, &std::cout, nullptr, options);
+        if (res.ok()) {
+            std::cout.flush();
+        }
+        return res;
     }
-    const std::streamoff fsize_off = in.tellg();
-    if (fsize_off < 0) {
-        return Result<Stats>::failure(ErrorCode::ReadError, "Cannot determine input file size");
-    }
-    in.seekg(0, std::ios::beg);
 
     const fs::path out_fs(output_path);
     const fs::path tmp_fs = make_temp_path_for(out_fs);
@@ -799,7 +1196,7 @@ Result<Stats> Container::decompress_file(const std::string& input_path,
             return Result<Stats>::failure(ErrorCode::WriteError,
                                          "Cannot create output file: " + output_path);
         }
-        res = decode_stream(in, static_cast<uint64_t>(fsize_off), &out, nullptr, options);
+        res = decode_stream(in_stream, has_known_size, fsize, &out, nullptr, options);
         if (!res.ok()) {
             out.close();
             cleanup_tmp();
@@ -813,6 +1210,7 @@ Result<Stats> Container::decompress_file(const std::string& input_path,
         }
     }
 
+    std::error_code ec;
     fs::rename(tmp_fs, out_fs, ec);
     if (ec) {
         cleanup_tmp();
@@ -824,6 +1222,10 @@ Result<Stats> Container::decompress_file(const std::string& input_path,
 
 Result<Stats> Container::verify_file(const std::string& nzip_path,
                                      const DecompressOptions& options) {
+    if (nzip_path == "-") {
+        return decode_stream(std::cin, false, 0, nullptr, nullptr, options);
+    }
+
     std::error_code ec;
     if (!fs::exists(nzip_path, ec)) {
         return Result<Stats>::failure(ErrorCode::FileNotFound,
@@ -839,7 +1241,7 @@ Result<Stats> Container::verify_file(const std::string& nzip_path,
         return Result<Stats>::failure(ErrorCode::ReadError, "Cannot determine file size");
     }
     in.seekg(0, std::ios::beg);
-    return decode_stream(in, static_cast<uint64_t>(fsize_off), nullptr, nullptr, options);
+    return decode_stream(in, true, static_cast<uint64_t>(fsize_off), nullptr, nullptr, options);
 }
 
 Result<Stats> Container::inspect_file(const std::string& nzip_path,
@@ -861,7 +1263,7 @@ Result<Stats> Container::inspect_file(const std::string& nzip_path,
     in.seekg(0, std::ios::beg);
     const uint64_t fsize = static_cast<uint64_t>(fsize_off);
 
-    auto hdr_res = parse_and_validate_header(in, fsize, options);
+    auto hdr_res = parse_and_validate_header(in, true, fsize, options);
     if (!hdr_res.ok()) {
         return Result<Stats>::failure(hdr_res.error());
     }
@@ -903,29 +1305,53 @@ Result<std::vector<uint8_t>> Container::compress_bytes(const std::vector<uint8_t
         header.mtime = options.mtime;
     }
 
-    std::vector<uint8_t> blocks_buf;
-    bool all_stored = true;
-    uint32_t block_count = 0;
+    const uint32_t block_count =
+        raw.empty() ? 0U : static_cast<uint32_t>(((raw.size() - 1ULL) / block_size) + 1ULL);
+    header.block_count = block_count;
 
-    std::size_t offset = 0;
-    while (offset < raw.size()) {
-        const std::size_t chunk = std::min<std::size_t>(block_size, raw.size() - offset);
-        const EncodedBlockOut enc = encode_block(raw.data() + offset, chunk, options.algo);
-        if (enc.type != BlockType::Stored) {
-            all_stored = false;
+    const uint32_t threads = resolve_threads(options.threads);
+    std::vector<EncodedBlockOut> encoded_blocks(block_count);
+
+    if (threads > 1 && block_count > 1) {
+        ThreadPool pool(threads);
+        std::vector<std::future<EncodedBlockOut>> futs;
+        futs.reserve(block_count);
+        for (uint32_t b = 0; b < block_count; ++b) {
+            const std::size_t off = static_cast<std::size_t>(b) * block_size;
+            const std::size_t chunk = std::min<std::size_t>(block_size, raw.size() - off);
+            const uint8_t* ptr = raw.data() + off;
+            const Algo algo = options.algo;
+            futs.push_back(
+                pool.submit([ptr, chunk, algo]() { return encode_block(ptr, chunk, algo, false); }));
         }
-        append_block(blocks_buf, enc.type, static_cast<uint32_t>(chunk), enc.payload);
-        offset += chunk;
-        ++block_count;
+        for (uint32_t b = 0; b < block_count; ++b) {
+            encoded_blocks[b] = futs[b].get();
+        }
+    } else {
+        for (uint32_t b = 0; b < block_count; ++b) {
+            const std::size_t off = static_cast<std::size_t>(b) * block_size;
+            const std::size_t chunk = std::min<std::size_t>(block_size, raw.size() - off);
+            encoded_blocks[b] = encode_block(raw.data() + off, chunk, options.algo, false);
+        }
     }
 
-    header.block_count = block_count;
+    bool all_stored = true;
+    std::size_t total_blocks_bytes = 0;
+    for (const auto& blk : encoded_blocks) {
+        if (blk.type != BlockType::Stored) {
+            all_stored = false;
+        }
+        total_blocks_bytes += blk.serialized.size();
+    }
     if (block_count > 0 && all_stored) {
         header.flags |= kFlagAllStored;
     }
 
     std::vector<uint8_t> out = serialize_header_with_crc(header);
-    out.insert(out.end(), blocks_buf.begin(), blocks_buf.end());
+    out.reserve(out.size() + total_blocks_bytes + kFooterBytes);
+    for (const auto& blk : encoded_blocks) {
+        out.insert(out.end(), blk.serialized.begin(), blk.serialized.end());
+    }
     out.insert(out.end(), kFooter, kFooter + kFooterBytes);
     return Result<std::vector<uint8_t>>::success(std::move(out));
 }
@@ -935,7 +1361,7 @@ Result<std::vector<uint8_t>> Container::decompress_bytes(const std::vector<uint8
     std::string raw_str(reinterpret_cast<const char*>(nzip_data.data()), nzip_data.size());
     std::istringstream iss(raw_str, std::ios::binary);
     std::vector<uint8_t> decoded;
-    auto res = decode_stream(iss, nzip_data.size(), nullptr, &decoded, options);
+    auto res = decode_stream(iss, true, nzip_data.size(), nullptr, &decoded, options);
     if (!res.ok()) {
         return Result<std::vector<uint8_t>>::failure(res.error());
     }

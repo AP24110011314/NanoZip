@@ -34,6 +34,8 @@ std::string error_name(ErrorCode code) {
             return "PORT_RESERVED";
         case ErrorCode::UploadTooLarge:
             return "UPLOAD_TOO_LARGE";
+        case ErrorCode::Cancelled:
+            return "CANCELLED";
     }
     return "UNKNOWN";
 }

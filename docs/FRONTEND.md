@@ -1,0 +1,127 @@
+# NanoZip: Website Design
+
+The site is called **NanoZip**, served by the C++ server at `http://127.0.0.1:8080`. Plain HTML, CSS and JavaScript (ES modules), no build step, no framework.
+
+## 1. Pages
+
+| Route | File | Purpose |
+|---|---|---|
+| `/` | `index.html` | Compress / decompress workspace |
+| `/analyze` | `analyze.html` | Huffman Lab: histogram, code table, tree, playground |
+| `/history` | `history.html` | Past operations with stats |
+| `/benchmark` | `benchmark.html` | NanoZip vs gzip/zip/bzip2/xz charts |
+| `/learn` | `learn.html` | Short interactive Huffman tutorial |
+| `/about` | in `learn.html` | Project, format, credits |
+
+Shared header: logo, nav tabs, theme toggle. Footer: version, link to docs.
+
+## 2. Home page (`/`)
+
+Layout, top to bottom:
+
+1. **Hero:** "Small files. Zero loss." plus a one-line description.
+2. **Mode switch:** Compress | Decompress | Text.
+3. **Drop zone:** large dashed area, click or drag. Accepts many files (becomes `.nzar`). Shows file name, size, type icon.
+4. **Options panel (collapsible):** algorithm (Auto, Huffman, LZ77+Huffman, Stored), block size, RLE toggle, password field.
+5. **Live estimate:** "Estimated saving: ~41%" appears after selecting a file (`/estimate`).
+6. **Action button:** Compress (or Decompress).
+7. **Progress card:** bar, stage label (Analyzing, Building tree, Encoding, Writing, Verifying), Cancel button.
+8. **Result card:** original size, compressed size, space saved, percent, ratio, bits per byte, time, throughput; before/after bar; Download button; "Open in Huffman Lab" link; "Verify" button.
+9. **Text mode:** textarea, shows bit stream length and saving live, download `.nzip`.
+
+Stat tiles use exactly the brief's formulas:
+`saved = original − compressed`, `percent = saved / original × 100`, `ratio = original / compressed`.
+
+If the result is larger than the input, show an amber notice: "This file is too small or too random to benefit. NanoZip kept it in stored mode."
+
+## 3. Huffman Lab (`/analyze`)
+
+| Panel | Details |
+|---|---|
+| Input | Upload a file or type text (limit large files to a sampled first MB for display) |
+| Frequency histogram | Sorted bars, hover shows byte, char, count, percent |
+| Code table | Symbol, frequency, code length, code, bits used; sort and filter; export CSV/JSON |
+| Tree viewer | SVG, zoom and pan, left edge 0, right edge 1, leaf labels, path highlight on hover |
+| Step builder | Play / pause / step / reset, speed slider; each step highlights the two merged nodes and the priority queue contents |
+| Playground | Type a string → see each character's code and the concatenated bits, grouped into bytes |
+| Metrics | Entropy, average code length, efficiency, fixed 8-bit total vs Huffman total |
+| Hex viewer | Annotated first bytes of a `.nzip` (magic, flags, sizes, CRC, table) |
+
+Large alphabets: collapse leaves under a threshold into "others" in the tree view, but keep the table complete.
+
+## 4. History page
+
+Table with search and sort; columns: time, operation, name, original, compressed, % saved, algorithm. Row actions: re-download (if still within TTL), delete. "Clear all" asks for confirmation.
+
+## 5. Benchmark page
+
+Upload a file or press "Run sample corpus". Bar charts (SVG): compressed size per tool, compress time, decompress time. Notes any tool that is missing from the machine.
+
+## 6. Learn page
+
+Sections: what is compression, lossless vs lossy, frequencies, building the tree, canonical codes, why tiny files grow, limits. Each section embeds a small interactive widget reusing Lab components.
+
+## 7. Visual identity
+
+| Element | Choice |
+|---|---|
+| Name | NanoZip |
+| Tagline | Small files. Zero loss. |
+| Logo | Compact "NZ" monogram made from a tiny binary tree glyph (SVG) |
+| Primary color | Indigo `#4F46E5` |
+| Accent | Teal `#14B8A6` for savings, amber `#F59E0B` for warnings, red `#EF4444` for errors |
+| Neutrals | Slate scale; dark mode surface `#0F172A` |
+| Fonts | System UI stack for text, `ui-monospace` for codes and bits |
+| Style | Rounded 12px cards, generous spacing, subtle shadows |
+
+Define colors as CSS custom properties; dark mode via `prefers-color-scheme` plus a manual toggle stored in `localStorage`.
+
+## 8. Frontend code structure
+
+```
+web/
+├── index.html …            # one HTML file per page
+├── css/
+│   ├── base.css            # tokens, reset, typography
+│   ├── components.css      # cards, buttons, dropzone, tables, progress
+│   └── pages.css
+├── js/
+│   ├── api.js              # fetch wrappers, error mapping
+│   ├── events.js           # SSE helper with reconnect
+│   ├── dropzone.js
+│   ├── stats.js            # formatting only (bytes, %, ratio)
+│   ├── tree-view.js        # SVG tree layout and animation
+│   ├── histogram.js
+│   ├── charts.js           # simple SVG bar charts
+│   ├── theme.js
+│   └── pages/ home.js analyze.js history.js benchmark.js learn.js
+└── assets/ logo.svg favicon.svg icons/
+```
+
+Rules: no inline event handlers; escape all file names before inserting into the DOM; no external CDNs, so it works offline.
+
+## 9. UX states
+
+Every async action needs: idle, loading, success, error, and cancelled states. Errors display the API `message` and `hint` and never a raw stack trace.
+
+## 10. Accessibility
+
+- All controls reachable by keyboard; visible focus ring.
+- Progress uses `role="progressbar"` with `aria-valuenow`.
+- Tree and chart have text alternatives (table view toggle).
+- Color is never the only signal; contrast ratio ≥ 4.5:1.
+- Respect `prefers-reduced-motion` by disabling tree animation.
+
+## 11. Browser support
+
+Latest Safari, Chrome, Firefox, Edge. Uses `fetch`, `EventSource`, ES modules, and SVG only.
+
+## 12. Frontend acceptance checklist
+
+- [ ] Drag and drop works for one file and for multiple files.
+- [ ] Progress updates and Cancel stops the job.
+- [ ] Result stats match CLI output for the same file.
+- [ ] Downloaded `.nzip` decompresses identically in the CLI.
+- [ ] Tree builder animation matches the code table.
+- [ ] Dark mode and mobile layout look correct.
+- [ ] No request ever targets port 5000 or 7000.

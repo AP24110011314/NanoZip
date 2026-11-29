@@ -19,6 +19,7 @@ void print_help() {
               << "  nanozip codes <file> [--format table|json|csv]\n"
               << "  nanozip tree <file>\n"
               << "  nanozip verify <file.nzip>\n"
+              << "  nanozip bench <file>\n"
               << "  nanozip serve [--port 8080] [--host 127.0.0.1] [--max-upload MB] [--block-size KB] [--threads N] [--home DIR] [--log info]\n"
               << "  nanozip --version | --help\n";
 }
@@ -199,6 +200,14 @@ int main(int argc, char** argv) {
             return 2;
         }
         return nanozip::cli::cmd_verify(argv[2]);
+    }
+
+    if (cmd == "bench") {
+        if (argc < 3) {
+            std::cerr << "Usage: nanozip bench <input>\n";
+            return 2;
+        }
+        return nanozip::cli::cmd_bench(argv[2]);
     }
 
     if (cmd == "serve") {

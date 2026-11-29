@@ -44,6 +44,7 @@ add_library(nanozip_core STATIC
     src/core/crc32.cpp
     src/core/errors.cpp
     src/core/huffman.cpp
+    src/core/sha256.cpp
     src/core/stats.cpp
     src/core/thread_pool.cpp
     src/core/version.cpp
@@ -62,7 +63,9 @@ target_link_libraries(nanozip_core
 
 # Server / service layer library (depends on nanozip_core, never vice-versa)
 add_library(nanozip_server STATIC
+    src/server/benchmark.cpp
     src/server/config.cpp
+    src/server/history.cpp
     src/server/http_server.cpp
     src/server/job_manager.cpp
     src/server/logger.cpp
@@ -130,6 +133,7 @@ if(NANOZIP_BUILD_TESTS)
         tests/unit/test_huffman.cpp
         tests/unit/test_container.cpp
         tests/unit/test_scalability.cpp
+        tests/unit/test_sha256.cpp
         tests/fuzz/test_container_fuzz.cpp
         tests/integration/test_cli.cpp
         tests/integration/test_api.cpp

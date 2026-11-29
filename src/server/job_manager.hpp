@@ -4,6 +4,7 @@
 #include "nanozip/errors.hpp"
 #include "nanozip/stats.hpp"
 #include "nanozip/thread_pool.hpp"
+#include "server/history.hpp"
 #include "server/logger.hpp"
 
 #include <atomic>
@@ -49,7 +50,7 @@ struct JobSnapshot {
 class JobManager {
 public:
     JobManager(std::string home_dir, std::size_t max_concurrent_jobs, uint32_t ttl_seconds,
-               Logger& logger);
+               Logger& logger, HistoryStore* history = nullptr);
     ~JobManager();
 
     JobManager(const JobManager&) = delete;
@@ -95,6 +96,7 @@ private:
     std::size_t max_concurrent_jobs_;
     uint32_t ttl_seconds_;
     Logger& logger_;
+    HistoryStore* history_ = nullptr;
     std::unique_ptr<ThreadPool> pool_;
 
     mutable std::mutex mutex_;

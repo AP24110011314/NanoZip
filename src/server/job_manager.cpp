@@ -55,12 +55,13 @@ bool is_terminal_state(JobState state) noexcept {
 }
 
 JobManager::JobManager(std::string home_dir, std::size_t max_concurrent_jobs, uint32_t ttl_seconds,
-                       Logger& logger)
+                       Logger& logger, HistoryStore* history)
     : home_dir_(std::move(home_dir)),
       tmp_root_(fs::path(home_dir_) / "tmp"),
       max_concurrent_jobs_(std::max<std::size_t>(1, max_concurrent_jobs)),
       ttl_seconds_(ttl_seconds),
       logger_(logger),
+      history_(history),
       pool_(std::make_unique<ThreadPool>(std::max<std::size_t>(2, max_concurrent_jobs_))) {}
 
 JobManager::~JobManager() {
@@ -169,6 +170,8 @@ void JobManager::update_progress(const std::string& job_id, double progress, Sta
 void JobManager::finish_job(const std::string& job_id, JobState final_state, const Stats* stats,
                             const Error* err) {
     std::string dir_to_clean;
+    HistoryEntry hist_entry;
+    bool record_history = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         auto it = jobs_.find(job_id);
@@ -186,6 +189,22 @@ void JobManager::finish_job(const std::string& job_id, JobState final_state, con
             snap.stage = "done";
             if (stats != nullptr) {
                 snap.stats = *stats;
+                if (history_ != nullptr) {
+                    record_history = true;
+                    hist_entry.op = snap.type;
+                    hist_entry.name =
+                        snap.stats.has_metadata && !snap.stats.filename.empty()
+                            ? snap.stats.filename
+                            : snap.download_name;
+                    hist_entry.original_size = snap.stats.original_size;
+                    hist_entry.compressed_size = snap.stats.compressed_size;
+                    hist_entry.percent_saved = snap.stats.percent_saved;
+                    hist_entry.ratio = snap.stats.ratio;
+                    hist_entry.algo =
+                        Stats::algo_name(snap.stats.algo, snap.stats.stored_fallback);
+                    hist_entry.duration_ms = snap.stats.duration_ms;
+                    hist_entry.job_id = snap.id;
+                }
             }
         } else {
             if (err != nullptr) {
@@ -198,6 +217,9 @@ void JobManager::finish_job(const std::string& job_id, JobState final_state, con
         cv_.notify_all();
     }
 
+    if (record_history) {
+        history_->append(hist_entry);
+    }
     if (!dir_to_clean.empty()) {
         remove_dir_quiet(dir_to_clean);
     }

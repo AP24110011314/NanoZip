@@ -25,34 +25,22 @@ export async function getConfig() {
 }
 
 export async function estimateCompression(formData) {
-  const res = await fetch("/api/v1/estimate", {
-    method: "POST",
-    body: formData,
-  });
+  const res = await fetch("/api/v1/estimate", { method: "POST", body: formData });
   return parseResponse(res);
 }
 
 export async function startCompress(formData) {
-  const res = await fetch("/api/v1/compress", {
-    method: "POST",
-    body: formData,
-  });
+  const res = await fetch("/api/v1/compress", { method: "POST", body: formData });
   return parseResponse(res);
 }
 
 export async function startDecompress(formData) {
-  const res = await fetch("/api/v1/decompress", {
-    method: "POST",
-    body: formData,
-  });
+  const res = await fetch("/api/v1/decompress", { method: "POST", body: formData });
   return parseResponse(res);
 }
 
 export async function verifyArchive(formData) {
-  const res = await fetch("/api/v1/verify", {
-    method: "POST",
-    body: formData,
-  });
+  const res = await fetch("/api/v1/verify", { method: "POST", body: formData });
   return parseResponse(res);
 }
 
@@ -62,8 +50,41 @@ export async function getJob(jobId) {
 }
 
 export async function cancelJob(jobId) {
-  const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}`, {
-    method: "DELETE",
-  });
+  const res = await fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+  return parseResponse(res);
+}
+
+export async function analyzeInput(formData) {
+  const res = await fetch("/api/v1/analyze", { method: "POST", body: formData });
+  return parseResponse(res);
+}
+
+export async function inspectHexview(formData) {
+  const res = await fetch("/api/v1/hexview", { method: "POST", body: formData });
+  return parseResponse(res);
+}
+
+export async function getHistory(limit = 100, offset = 0) {
+  const res = await fetch(`/api/v1/history?limit=${limit}&offset=${offset}`);
+  return parseResponse(res);
+}
+
+export async function deleteHistoryEntry(id) {
+  const res = await fetch(`/api/v1/history/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return parseResponse(res);
+}
+
+export async function clearHistory() {
+  const res = await fetch("/api/v1/history", { method: "DELETE" });
+  return parseResponse(res);
+}
+
+export async function runBench(formData) {
+  const res = await fetch("/api/v1/bench", { method: "POST", body: formData });
+  return parseResponse(res);
+}
+
+export async function runBenchCorpus() {
+  const res = await fetch("/api/v1/bench/corpus");
   return parseResponse(res);
 }

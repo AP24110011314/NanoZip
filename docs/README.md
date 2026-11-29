@@ -6,7 +6,7 @@ NanoZip compresses any file (not just text) into a compact `.nzip` container and
 
 ## Status
 
-Phase 4 (Web server and website MVP) complete; next: Phase 5 (Visualization and analytics). See `docs/IMPLEMENTATION_PLAN.md` and `docs/DECISIONS.md`.
+Phase 5 (Visualization and analytics) complete; next: Phase 6 (Archives). See `docs/IMPLEMENTATION_PLAN.md` and `docs/DECISIONS.md`.
 
 ## Key facts
 

@@ -5,6 +5,7 @@
 #include "nanozip/container.hpp"
 #include "nanozip/huffman.hpp"
 #include "nanozip/nanozip.hpp"
+#include "server/benchmark.hpp"
 #include "server/http_server.hpp"
 
 #include <filesystem>
@@ -296,6 +297,45 @@ int cmd_verify(const std::string& nzip_path) {
     crc_oss << std::hex << std::setw(8) << std::setfill('0') << s.orig_crc32;
     std::cout << "OK: " << nzip_path << " | originalSize=" << s.original_size
               << " B | blocks=" << s.block_count << " | crc=" << crc_oss.str() << '\n';
+    return 0;
+}
+
+int cmd_bench(const std::string& path) {
+    std::error_code ec;
+    if (!fs::exists(path, ec)) {
+        const Error err{ErrorCode::FileNotFound, "File does not exist: " + path, ""};
+        print_error(std::cerr, err);
+        return exit_code_for(err.code);
+    }
+
+    const auto rep = nanozip::server::BenchmarkRunner::run_on_file(path);
+    std::cout << "Benchmark: " << path << " (" << rep.original_size << " B)\n\n";
+    std::cout << std::left << std::setw(18) << "Tool" << std::right << std::setw(12)
+              << "Size (B)" << std::setw(12) << "Saved %" << std::setw(14) << "Comp (ms)"
+              << std::setw(14) << "Decomp (ms)" << '\n';
+    std::cout << std::string(70, '-') << '\n';
+    for (const auto& r : rep.results) {
+        const double saved =
+            (rep.original_size > 0)
+                ? ((static_cast<double>(rep.original_size) - static_cast<double>(r.size)) /
+                   static_cast<double>(rep.original_size)) *
+                      100.0
+                : 0.0;
+        std::cout << std::left << std::setw(18) << r.tool << std::right << std::setw(12) << r.size
+                  << std::setw(11) << std::fixed << std::setprecision(2) << saved << '%'
+                  << std::setw(14) << std::setprecision(2) << r.compress_ms << std::setw(14)
+                  << std::setprecision(2) << r.decompress_ms << '\n';
+    }
+    if (!rep.skipped.empty()) {
+        std::cout << "\nSkipped: ";
+        for (std::size_t i = 0; i < rep.skipped.size(); ++i) {
+            if (i > 0) {
+                std::cout << ", ";
+            }
+            std::cout << rep.skipped[i];
+        }
+        std::cout << '\n';
+    }
     return 0;
 }
 

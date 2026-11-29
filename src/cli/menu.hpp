@@ -23,6 +23,7 @@ void print_stats(std::ostream& out, const Stats& stats, bool is_decompress = fal
 [[nodiscard]] int cmd_codes(const std::string& input_path, CodesFormat format);
 [[nodiscard]] int cmd_tree(const std::string& input_path);
 [[nodiscard]] int cmd_verify(const std::string& nzip_path);
+[[nodiscard]] int cmd_bench(const std::string& path);
 [[nodiscard]] int cmd_serve(const nanozip::server::ServerConfig& config);
 
 [[nodiscard]] int run_interactive_menu();

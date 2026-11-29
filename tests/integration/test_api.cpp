@@ -318,3 +318,106 @@ TEST_CASE("Server handles 4 concurrent compress jobs and rate limiting", "[api][
     rsrv.stop();
     fs::remove_all(home);
 }
+
+TEST_CASE("Phase 5 analyze, hexview, history, benchmark, and static UI routes",
+          "[api][phase5]") {
+    const fs::path home = fs::temp_directory_path() / "nanozip_api_phase5_test";
+    fs::remove_all(home);
+
+    nanozip::server::ServerConfig cfg;
+    cfg.port = 0;
+    cfg.home_dir = home.string();
+    cfg.rate_limit_per_min = 0;
+    nanozip::server::HttpServer srv(cfg);
+    REQUIRE(srv.bind().ok());
+    srv.start_async();
+
+    httplib::Client client("127.0.0.1", srv.actual_port());
+
+    // All HTML routes return 200
+    for (const char* path : {"/", "/analyze", "/history", "/benchmark", "/learn"}) {
+        const auto page = client.Get(path);
+        REQUIRE(page);
+        REQUIRE(page->status == 200);
+        REQUIRE(page->body.find("NanoZip") != std::string::npos);
+    }
+
+    // Analyze brief example AAAAABBBBCCCDDE
+    const auto an_res =
+        client.Post("/api/v1/analyze", httplib::MultipartFormDataItems{{"text", "AAAAABBBBCCCDDE", "", ""}});
+    REQUIRE(an_res);
+    REQUIRE(an_res->status == 200);
+    const auto aj = json::parse(an_res->body);
+    REQUIRE(aj["size"] == 15);
+    REQUIRE(aj["unique"] == 5);
+    REQUIRE(aj["totalBits"] == 33);
+    REQUIRE(aj["steps"].size() == 4);
+    REQUIRE(aj["tree"]["weight"] == 15);
+    REQUIRE(aj["codes"].size() == 5);
+    REQUIRE(aj["codes"][0]["char"] == "A");
+    REQUIRE(aj["codes"][0]["code"] == "00");
+
+    // Analyze missing field -> 400
+    REQUIRE(client.Post("/api/v1/analyze", httplib::MultipartFormDataItems{})->status == 400);
+
+    // Hexview on compressed .nzip
+    const auto nzip_bytes =
+        nanozip::Container::compress_bytes(std::vector<uint8_t>(200, 'A')).value();
+    const std::string nzip_str(nzip_bytes.begin(), nzip_bytes.end());
+    const auto hex_res = client.Post(
+        "/api/v1/hexview",
+        httplib::MultipartFormDataItems{{"file", nzip_str, "test.nzip", "application/octet-stream"}});
+    REQUIRE(hex_res);
+    REQUIRE(hex_res->status == 200);
+    const auto hj = json::parse(hex_res->body);
+    REQUIRE(hj["fields"][0]["name"] == "magic");
+    REQUIRE(hj["fields"][0]["value"] == "NZIP");
+
+    // Compress a file -> verify history records it -> delete one -> clear
+    const std::string text(400, 'H');
+    const auto comp = client.Post(
+        "/api/v1/compress",
+        httplib::MultipartFormDataItems{{"file", text, "hist_sample.txt", "text/plain"}});
+    REQUIRE(comp);
+    REQUIRE(comp->status == 202);
+    const std::string jid = json::parse(comp->body).at("jobId").get<std::string>();
+    REQUIRE(json::parse(wait_for_job_done(client, jid))["state"] == "done");
+
+    const auto hist1 = client.Get("/api/v1/history");
+    REQUIRE(hist1);
+    REQUIRE(hist1->status == 200);
+    const auto h1j = json::parse(hist1->body);
+    REQUIRE(h1j["total"] >= 1);
+    const std::string entry_id = h1j["items"][0]["id"].get<std::string>();
+    REQUIRE(h1j["items"][0]["name"] == "hist_sample.txt");
+
+    REQUIRE(client.Delete("/api/v1/history/" + entry_id)->status == 200);
+    REQUIRE(client.Delete("/api/v1/history")->status == 200);
+    const auto hist2 = json::parse(client.Get("/api/v1/history")->body);
+    REQUIRE(hist2["total"] == 0);
+
+    // Benchmark upload + sample corpus (handles missing tools gracefully)
+    const std::string bench_txt =
+        "Benchmark sample text repeated to test NanoZip vs gzip/zip/bzip2/xz. ";
+    std::string bench_big;
+    for (int i = 0; i < 60; ++i) {
+        bench_big += bench_txt;
+    }
+    const auto b_res = client.Post(
+        "/api/v1/bench",
+        httplib::MultipartFormDataItems{{"file", bench_big, "bench.txt", "text/plain"}});
+    REQUIRE(b_res);
+    REQUIRE(b_res->status == 200);
+    const auto bj = json::parse(b_res->body);
+    REQUIRE(bj["results"].size() >= 1);
+    REQUIRE(bj["results"][0]["tool"] == "nanozip-huffman");
+
+    const auto corp_res = client.Get("/api/v1/bench/corpus");
+    REQUIRE(corp_res);
+    REQUIRE(corp_res->status == 200);
+    const auto cj = json::parse(corp_res->body);
+    REQUIRE(cj["corpora"].size() == 4);
+
+    srv.stop();
+    fs::remove_all(home);
+}

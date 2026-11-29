@@ -7,6 +7,7 @@
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/base.css">
   <link rel="stylesheet" href="/css/components.css">
+  <link rel="stylesheet" href="/css/pages.css">
 </head>
 <body>
   <header class="site-header">
@@ -22,13 +23,150 @@
       </nav>
     </div>
   </header>
+
   <main>
-    <section class="card">
+    <section class="hero">
       <h1>Huffman Lab</h1>
-      <p class="muted">Interactive histogram, canonical code table, animated SVG tree builder, playground, and hex inspector arrive in Phase 5.</p>
-      <a class="btn btn-primary" href="/">Back to Compress</a>
+      <p>Inspect byte frequencies, entropy, canonical code tables, step-by-step tree construction, bitstreams, and raw .nzip headers.</p>
+    </section>
+
+    <section class="card">
+      <div class="toolbar">
+        <strong>Input Source</strong>
+        <div class="toolbar-group">
+          <button id="preset-brief-btn" class="btn btn-sm" type="button">Load AAAAABBBBCCCDDE</button>
+          <label class="btn btn-sm" for="lab-file-input">Upload File</label>
+          <input id="lab-file-input" type="file" class="hidden">
+        </div>
+      </div>
+      <textarea id="lab-text" class="text-editor" aria-label="Text to analyze">AAAAABBBBCCCDDE</textarea>
+      <div class="actions-row">
+        <span id="lab-input-meta" class="muted mono">15 B · sample ready</span>
+        <button id="analyze-btn" class="btn btn-primary" type="button">Analyze</button>
+      </div>
+    </section>
+
+    <section id="lab-error" class="notice notice-error hidden" role="alert"></section>
+
+    <section id="lab-results" class="hidden">
+      <section class="card">
+        <h2>Metrics &amp; Efficiency</h2>
+        <div class="stats-grid">
+          <div class="stat-tile"><div class="stat-label">Analyzed Size</div><div id="m-size" class="stat-value mono">—</div></div>
+          <div class="stat-tile"><div class="stat-label">Unique Bytes</div><div id="m-unique" class="stat-value mono">—</div></div>
+          <div class="stat-tile"><div class="stat-label">Entropy (H)</div><div id="m-entropy" class="stat-value mono">—</div></div>
+          <div class="stat-tile"><div class="stat-label">Avg Length (L)</div><div id="m-avglen" class="stat-value mono">—</div></div>
+          <div class="stat-tile"><div class="stat-label">Efficiency</div><div id="m-eff" class="stat-value mono">—</div></div>
+          <div class="stat-tile"><div class="stat-label">8-bit vs Huffman</div><div id="m-bits" class="stat-value mono">—</div></div>
+        </div>
+        <p class="muted mono">SHA-256: <span id="m-sha256">—</span></p>
+        <div id="why-box" class="notice notice-amber hidden"></div>
+      </section>
+
+      <section class="card">
+        <div class="toolbar">
+          <h2>Frequency Histogram</h2>
+          <span id="hist-tooltip" class="muted mono">Hover or focus a bar to inspect</span>
+        </div>
+        <div id="hist-container" class="viz-wrap"></div>
+      </section>
+
+      <section class="card">
+        <div class="toolbar">
+          <h2>Huffman Tree &amp; Step Builder</h2>
+          <div class="toolbar-group">
+            <button id="step-play-btn" class="btn btn-sm btn-primary" type="button">Play</button>
+            <button id="step-next-btn" class="btn btn-sm" type="button">Step</button>
+            <button id="step-reset-btn" class="btn btn-sm" type="button">Reset</button>
+            <label class="muted" for="step-speed">Speed</label>
+            <input id="step-speed" type="range" min="150" max="1500" step="50" value="650">
+            <button id="zoom-out-btn" class="btn btn-sm" type="button">-</button>
+            <button id="zoom-in-btn" class="btn btn-sm" type="button">+</button>
+            <button id="export-svg-btn" class="btn btn-sm" type="button">Export SVG</button>
+          </div>
+        </div>
+        <div id="step-status" class="notice notice-info">Ready to step through priority-queue merges.</div>
+        <div id="queue-chips" class="queue-chips" aria-label="Priority queue state"></div>
+        <div id="tree-hover-info" class="muted mono">Hover a node to highlight its path from root.</div>
+        <div id="tree-container" class="viz-wrap"></div>
+      </section>
+
+      <section class="card">
+        <div class="toolbar">
+          <h2>Canonical Code Table</h2>
+          <div class="toolbar-group">
+            <input id="code-filter" class="input-inline" type="search" placeholder="Filter symbol...">
+            <button id="export-csv-btn" class="btn btn-sm" type="button">Export CSV</button>
+            <button id="export-json-btn" class="btn btn-sm" type="button">Export JSON</button>
+          </div>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th data-sort="byte">Byte</th>
+                <th>Symbol</th>
+                <th data-sort="length">Len</th>
+                <th>Canonical Code</th>
+                <th data-sort="bits">Total Bits</th>
+              </tr>
+            </thead>
+            <tbody id="code-table-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Encode-a-String Playground</h2>
+        <p class="muted">Type text using symbols from the current table to watch bits pack live into 8-bit bytes.</p>
+        <input id="playground-input" class="input-inline text-editor" type="text" value="AABBC" aria-label="Playground string">
+        <div id="playground-tokens" class="playground-tokens"></div>
+        <p id="playground-summary" class="mono muted"></p>
+        <pre id="playground-bits" class="mono"></pre>
+      </section>
+    </section>
+
+    <section class="two-col">
+      <section class="card">
+        <h2>.nzip Hex &amp; Header Inspector</h2>
+        <p class="muted">Inspect the binary structure of any .nzip file.</p>
+        <input id="hex-file-input" type="file">
+        <div id="hex-summary" class="muted mono"></div>
+        <div id="hex-bytes" class="hex-grid"></div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Offset</th><th>Field</th><th>Value</th><th>Notes</th></tr></thead>
+            <tbody id="hex-fields-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>File Comparison (Lossless Check)</h2>
+        <p class="muted">Compare original vs restored files byte-for-byte in your browser.</p>
+        <div class="field">
+          <label for="cmp-file-a">Original file</label>
+          <input id="cmp-file-a" type="file">
+        </div>
+        <div class="field">
+          <label for="cmp-file-b">Restored file</label>
+          <input id="cmp-file-b" type="file">
+        </div>
+        <div class="actions-row">
+          <button id="cmp-btn" class="btn btn-primary btn-sm" type="button">Compare Files</button>
+        </div>
+        <div id="cmp-result" class="notice hidden"></div>
+      </section>
     </section>
   </main>
-  <script type="module" src="/js/pages/placeholder.js"></script>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>NanoZip v1.0.0 — Huffman Lab</span>
+      <span>Offline · No external CDNs</span>
+    </div>
+  </footer>
+
+  <script type="module" src="/js/pages/analyze.js"></script>
 </body>
 </html>

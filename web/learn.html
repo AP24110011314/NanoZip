@@ -7,6 +7,7 @@
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/base.css">
   <link rel="stylesheet" href="/css/components.css">
+  <link rel="stylesheet" href="/css/pages.css">
 </head>
 <body>
   <header class="site-header">
@@ -22,13 +23,47 @@
       </nav>
     </div>
   </header>
+
   <main>
+    <section class="hero">
+      <h1>How Huffman Coding Works</h1>
+      <p>An interactive walkthrough of lossless compression, Shannon entropy, canonical codes, and NanoZip's binary container.</p>
+    </section>
+
     <section class="card">
-      <h1>Learn Huffman Coding</h1>
-      <p class="muted">Interactive tutorial widgets arrive in Phase 5.</p>
-      <a class="btn btn-primary" href="/">Back to Compress</a>
+      <h2>1. Lossless vs Lossy &amp; Why Bytes Matter</h2>
+      <p>Lossless compression restores every single byte identically—required for code, documents, executables, and databases. NanoZip treats every input as raw bytes (0–255), so UTF-8 text, images, and binary files all round-trip safely.</p>
+    </section>
+
+    <section class="card">
+      <h2>2. Live Frequency &amp; Tree Explorer</h2>
+      <p>Type any phrase below to see how skewed byte frequencies drive shorter codes and lower average bits per byte:</p>
+      <input id="learn-input" class="input-inline text-editor" type="text" value="AAAAABBBBCCCDDE" aria-label="Interactive tutorial text">
+      <p id="learn-summary" class="mono muted"></p>
+      <div class="two-col">
+        <div id="learn-hist" class="viz-wrap"></div>
+        <div id="learn-tree" class="viz-wrap"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>3. Canonical Codes &amp; Why Tiny Files Grow</h2>
+      <p>Instead of serializing pointer trees, NanoZip stores only symbol bit lengths and regenerates deterministic MSB-first canonical codes. For <span class="mono">AAAAABBBBCCCDDE</span>, payload shrinks from 120 bits to 33 bits (5 bytes), yet adding the 36-byte container header + table makes a 15-byte file larger—so NanoZip automatically falls back to <strong>stored mode</strong>.</p>
+    </section>
+
+    <section id="about" class="card">
+      <h2>4. About NanoZip</h2>
+      <p>Built on a pure C++17 core (<span class="mono">libnanozip</span>), IEEE 802.3 CRC-32 integrity checks, canonical length-limited Huffman coding (max 15 bits via package-merge), and an embedded local web server bound to <span class="mono">127.0.0.1:8080</span>.</p>
     </section>
   </main>
-  <script type="module" src="/js/pages/placeholder.js"></script>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>NanoZip v1.0.0 — Interactive Guide</span>
+      <span>Small files. Zero loss.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="/js/pages/learn.js"></script>
 </body>
 </html>

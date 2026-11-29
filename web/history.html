@@ -7,6 +7,7 @@
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/base.css">
   <link rel="stylesheet" href="/css/components.css">
+  <link rel="stylesheet" href="/css/pages.css">
 </head>
 <body>
   <header class="site-header">
@@ -22,13 +23,52 @@
       </nav>
     </div>
   </header>
+
   <main>
-    <section class="card">
+    <section class="hero">
       <h1>Compression History</h1>
-      <p class="muted">Persistent history store and table arrive in Phase 5.</p>
-      <a class="btn btn-primary" href="/">Back to Compress</a>
+      <p>Local log of past compress and decompress runs stored in <span class="mono">~/.nanozip/history.jsonl</span>.</p>
+    </section>
+
+    <section class="card">
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <input id="history-search" class="input-inline" type="search" placeholder="Search filename or algo...">
+          <span id="history-count" class="muted mono">0 entries</span>
+        </div>
+        <div class="toolbar-group">
+          <button id="refresh-btn" class="btn btn-sm" type="button">Refresh</button>
+          <button id="clear-history-btn" class="btn btn-sm btn-danger" type="button">Clear All</button>
+        </div>
+      </div>
+
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th data-sort="time">Time</th>
+              <th data-sort="op">Op</th>
+              <th data-sort="name">File</th>
+              <th data-sort="originalSize">Original</th>
+              <th data-sort="compressedSize">Compressed</th>
+              <th data-sort="percentSaved">Saved</th>
+              <th data-sort="algo">Algo</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="history-body"></tbody>
+        </table>
+      </div>
     </section>
   </main>
-  <script type="module" src="/js/pages/placeholder.js"></script>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>NanoZip v1.0.0 — History</span>
+      <span>Metadata only · No file contents stored</span>
+    </div>
+  </footer>
+
+  <script type="module" src="/js/pages/history.js"></script>
 </body>
 </html>

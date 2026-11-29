@@ -2,6 +2,7 @@
 
 #include "httplib.h"
 #include "server/config.hpp"
+#include "server/history.hpp"
 #include "server/job_manager.hpp"
 #include "server/logger.hpp"
 
@@ -43,6 +44,7 @@ private:
 
     ServerConfig config_;
     Logger logger_;
+    std::unique_ptr<HistoryStore> history_;
     std::unique_ptr<JobManager> jobs_;
     std::unique_ptr<httplib::Server> server_;
     std::string web_root_canonical_;

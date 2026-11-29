@@ -117,6 +117,11 @@ TEST_CASE("CLI compress, verify, stats, decompress, codes, and tree end-to-end",
     REQUIRE(tree_res.stdout_str.find("Huffman Tree") != std::string::npos);
     REQUIRE(tree_res.stdout_str.find("(w=15)") != std::string::npos);
 
+    // bench on english.txt
+    const auto bench_res = run_cli("bench " + shell_quote(english_src.string()));
+    REQUIRE(bench_res.exit_code == 0);
+    REQUIRE(bench_res.stdout_str.find("nanozip-huffman") != std::string::npos);
+
     // reserved port rejection
     const auto p5000 = run_cli("serve --port 5000");
     REQUIRE(p5000.exit_code != 0);

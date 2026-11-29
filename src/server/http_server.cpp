@@ -6,6 +6,8 @@
 #include "nanozip/container.hpp"
 #include "nanozip/huffman.hpp"
 #include "nanozip/nanozip.hpp"
+#include "nanozip/sha256.hpp"
+#include "server/benchmark.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -175,6 +177,237 @@ std::string extract_authority_from_origin(const std::string& origin) {
     return rest;
 }
 
+std::string format_byte_label_api(uint8_t byte) {
+    if (byte == '\n') {
+        return "0x0A (LF)";
+    }
+    if (byte == '\r') {
+        return "0x0D (CR)";
+    }
+    if (byte == '\t') {
+        return "0x09 (TAB)";
+    }
+    if (byte == ' ') {
+        return "0x20 (SPACE)";
+    }
+    if (byte >= 0x21 && byte <= 0x7E) {
+        return std::string(1, static_cast<char>(byte));
+    }
+    std::ostringstream oss;
+    oss << "0x" << std::uppercase << std::hex << std::setw(2) << std::setfill('0')
+        << static_cast<int>(byte);
+    return oss.str();
+}
+
+std::string format_code_bits_api(uint64_t code, uint8_t length) {
+    if (length == 0) {
+        return "";
+    }
+    std::string out;
+    out.reserve(length);
+    for (int i = static_cast<int>(length) - 1; i >= 0; --i) {
+        out.push_back(((code >> i) & 1ULL) != 0ULL ? '1' : '0');
+    }
+    return out;
+}
+
+json tree_node_to_json(const HuffmanNode* node) {
+    if (node == nullptr) {
+        return nullptr;
+    }
+    json j{{"id", node->order},
+           {"weight", node->weight},
+           {"symbol", node->is_leaf() ? json(node->symbol) : json(nullptr)},
+           {"char", node->is_leaf() ? json(format_byte_label_api(static_cast<uint8_t>(node->symbol)))
+                                    : json("*")},
+           {"left", tree_node_to_json(node->left.get())},
+           {"right", tree_node_to_json(node->right.get())}};
+    return j;
+}
+
+std::string hex_slice(const uint8_t* data, std::size_t len) {
+    std::ostringstream oss;
+    oss << std::hex << std::setfill('0');
+    for (std::size_t i = 0; i < len; ++i) {
+        if (i > 0) {
+            oss << ' ';
+        }
+        oss << std::setw(2) << static_cast<int>(data[i]);
+    }
+    return oss.str();
+}
+
+json annotate_nzip_fields(const uint8_t* data, std::size_t size) {
+    json fields = json::array();
+    auto read_u16 = [](const uint8_t* p) {
+        return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8U);
+    };
+    auto read_u32 = [](const uint8_t* p) {
+        return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8U) |
+               (static_cast<uint32_t>(p[2]) << 16U) | (static_cast<uint32_t>(p[3]) << 24U);
+    };
+    auto read_u64 = [](const uint8_t* p) {
+        uint64_t v = 0;
+        for (int i = 0; i < 8; ++i) {
+            v |= static_cast<uint64_t>(p[i]) << (8 * i);
+        }
+        return v;
+    };
+
+    if (size < 4) {
+        return fields;
+    }
+    std::string magic_str(reinterpret_cast<const char*>(data), 4);
+    fields.push_back({{"offset", 0},
+                      {"length", 4},
+                      {"name", "magic"},
+                      {"hex", hex_slice(data, 4)},
+                      {"value", magic_str},
+                      {"description", "Container magic signature (expected NZIP)"}});
+    if (magic_str != "NZIP" || size < 28) {
+        return fields;
+    }
+
+    const uint8_t version = data[4];
+    const uint8_t flags = data[5];
+    const uint8_t algo = data[6];
+    const uint8_t reserved = data[7];
+    const uint64_t orig_size = read_u64(data + 8);
+    const uint32_t block_size = read_u32(data + 16);
+    const uint32_t block_count = read_u32(data + 20);
+    const uint32_t orig_crc = read_u32(data + 24);
+
+    fields.push_back({{"offset", 4},
+                      {"length", 1},
+                      {"name", "version"},
+                      {"hex", hex_slice(data + 4, 1)},
+                      {"value", std::to_string(version)},
+                      {"description", "Format version"}});
+    fields.push_back({{"offset", 5},
+                      {"length", 1},
+                      {"name", "flags"},
+                      {"hex", hex_slice(data + 5, 1)},
+                      {"value", std::to_string(flags)},
+                      {"description", "Bit0=all_stored, Bit1=encrypted, Bit2=rle, Bit3=metadata"}});
+    fields.push_back({{"offset", 6},
+                      {"length", 1},
+                      {"name", "algo"},
+                      {"hex", hex_slice(data + 6, 1)},
+                      {"value", Stats::algo_name(algo, (flags & kFlagAllStored) != 0)},
+                      {"description", "0=stored, 1=huffman, 2=lz77h, 3=adaptive"}});
+    fields.push_back({{"offset", 7},
+                      {"length", 1},
+                      {"name", "reserved"},
+                      {"hex", hex_slice(data + 7, 1)},
+                      {"value", std::to_string(reserved)},
+                      {"description", "Reserved byte (must be 0)"}});
+    fields.push_back({{"offset", 8},
+                      {"length", 8},
+                      {"name", "orig_size"},
+                      {"hex", hex_slice(data + 8, 8)},
+                      {"value", std::to_string(orig_size) + " B"},
+                      {"description", "Original uncompressed size (little-endian u64)"}});
+    fields.push_back({{"offset", 16},
+                      {"length", 4},
+                      {"name", "block_size"},
+                      {"hex", hex_slice(data + 16, 4)},
+                      {"value", std::to_string(block_size) + " B"},
+                      {"description", "Nominal block size (little-endian u32)"}});
+    fields.push_back({{"offset", 20},
+                      {"length", 4},
+                      {"name", "block_count"},
+                      {"hex", hex_slice(data + 20, 4)},
+                      {"value", std::to_string(block_count)},
+                      {"description", "Number of blocks"}});
+    std::ostringstream crc_ss;
+    crc_ss << "0x" << std::hex << std::setw(8) << std::setfill('0') << orig_crc;
+    fields.push_back({{"offset", 24},
+                      {"length", 4},
+                      {"name", "orig_crc32"},
+                      {"hex", hex_slice(data + 24, 4)},
+                      {"value", crc_ss.str()},
+                      {"description", "IEEE 802.3 CRC-32 of original data"}});
+
+    std::size_t pos = 28;
+    if ((flags & kFlagMetadata) != 0 && pos + 2 <= size) {
+        const uint16_t name_len = read_u16(data + pos);
+        fields.push_back({{"offset", pos},
+                          {"length", 2},
+                          {"name", "name_len"},
+                          {"hex", hex_slice(data + pos, 2)},
+                          {"value", std::to_string(name_len)},
+                          {"description", "Metadata filename length"}});
+        pos += 2;
+        if (pos + name_len <= size) {
+            std::string fname(reinterpret_cast<const char*>(data + pos), name_len);
+            fields.push_back({{"offset", pos},
+                              {"length", name_len},
+                              {"name", "filename"},
+                              {"hex", hex_slice(data + pos, std::min<std::size_t>(name_len, 24))},
+                              {"value", Container::sanitize_filename(fname)},
+                              {"description", "Stored UTF-8 filename"}});
+            pos += name_len;
+        }
+        if (pos + 8 <= size) {
+            const uint64_t mtime = read_u64(data + pos);
+            fields.push_back({{"offset", pos},
+                              {"length", 8},
+                              {"name", "mtime"},
+                              {"hex", hex_slice(data + pos, 8)},
+                              {"value", std::to_string(mtime)},
+                              {"description", "Modified Unix timestamp"}});
+            pos += 8;
+        }
+    }
+
+    if (pos + 4 <= size) {
+        std::ostringstream hss;
+        hss << "0x" << std::hex << std::setw(8) << std::setfill('0') << read_u32(data + pos);
+        fields.push_back({{"offset", pos},
+                          {"length", 4},
+                          {"name", "header_crc32"},
+                          {"hex", hex_slice(data + pos, 4)},
+                          {"value", hss.str()},
+                          {"description", "CRC-32 over header + metadata"}});
+        pos += 4;
+    }
+
+    if (block_count > 0 && pos + 9 <= size) {
+        const uint8_t btype = data[pos];
+        const uint32_t raw_len = read_u32(data + pos + 1);
+        const uint32_t pay_len = read_u32(data + pos + 5);
+        fields.push_back({{"offset", pos},
+                          {"length", 9},
+                          {"name", "block[0].header"},
+                          {"hex", hex_slice(data + pos, 9)},
+                          {"value", "type=" + std::to_string(btype) + " raw=" +
+                                        std::to_string(raw_len) + " payload=" +
+                                        std::to_string(pay_len)},
+                          {"description", "First block header (0=stored, 1=huffman, 2=single)"}});
+        pos += 9;
+        if (btype == 1 && pos < size) {
+            const uint8_t tmode = data[pos];
+            fields.push_back({{"offset", pos},
+                              {"length", 1},
+                              {"name", "block[0].table_mode"},
+                              {"hex", hex_slice(data + pos, 1)},
+                              {"value", tmode == 0 ? "dense (128B)" : "sparse"},
+                              {"description", "Canonical length table encoding"}});
+        }
+    }
+
+    if (size >= 4 && std::memcmp(data + size - 4, "NZED", 4) == 0) {
+        fields.push_back({{"offset", size - 4},
+                          {"length", 4},
+                          {"name", "footer"},
+                          {"hex", hex_slice(data + size - 4, 4)},
+                          {"value", "NZED"},
+                          {"description", "End-of-container marker"}});
+    }
+
+    return fields;
+}
+
 }  // namespace
 
 HttpServer::HttpServer(ServerConfig config)
@@ -187,8 +420,9 @@ HttpServer::HttpServer(ServerConfig config)
     const fs::path canon = fs::weakly_canonical(config_.web_dir, ec);
     web_root_canonical_ = ec ? config_.web_dir : canon.string();
 
+    history_ = std::make_unique<HistoryStore>(config_.home_dir);
     jobs_ = std::make_unique<JobManager>(config_.home_dir, config_.max_concurrent_jobs,
-                                         config_.job_ttl_seconds, logger_);
+                                         config_.job_ttl_seconds, logger_, history_.get());
     init_httplib_server();
 }
 
@@ -787,13 +1021,358 @@ void HttpServer::setup_routes() {
         const Stats& s = v_res.value();
         std::ostringstream crc_oss;
         crc_oss << std::hex << std::setw(8) << std::setfill('0') << s.orig_crc32;
+        const std::string file_sha256 = Sha256::hex(
+            reinterpret_cast<const uint8_t*>(f.content.data()), f.content.size());
         send_json(res, 200,
                   json{{"valid", true},
                        {"originalSize", s.original_size},
                        {"compressedSize", s.compressed_size},
                        {"blocks", s.block_count},
-                       {"crc", crc_oss.str()}});
+                       {"crc", crc_oss.str()},
+                       {"sha256", file_sha256}});
     });
+
+    // POST /api/v1/analyze
+    server_->Post("/api/v1/analyze", [this](const httplib::Request& req, httplib::Response& res) {
+        apply_security_headers(res, true);
+        if (!check_same_origin(req, res) || !check_rate_limit(req, res)) {
+            return;
+        }
+
+        std::string payload;
+        if (req.has_file("file")) {
+            const auto f = req.get_file_value("file");
+            if (f.content.size() > config_.max_upload_bytes()) {
+                send_error_json(res, 413, ErrorCode::UploadTooLarge, "Upload exceeds limit");
+                return;
+            }
+            payload = f.content;
+        } else if (req.has_file("text")) {
+            payload = req.get_file_value("text").content;
+        } else if (req.has_param("text")) {
+            payload = req.get_param_value("text");
+        } else {
+            send_error_json(res, 400, ErrorCode::EmptyInput, "Missing 'file' or 'text' field");
+            return;
+        }
+
+        std::size_t limit = 256;
+        const std::string limit_str = req.has_file("limit")
+                                          ? req.get_file_value("limit").content
+                                          : (req.has_param("limit") ? req.get_param_value("limit")
+                                                                    : "256");
+        if (!limit_str.empty()) {
+            const long v = std::strtol(limit_str.c_str(), nullptr, 10);
+            if (v >= 1 && v <= 256) {
+                limit = static_cast<std::size_t>(v);
+            }
+        }
+
+        constexpr std::size_t kMaxAnalyzeBytes = 1024ULL * 1024ULL;
+        const bool sampled = payload.size() > kMaxAnalyzeBytes;
+        const std::size_t sample_len = std::min(payload.size(), kMaxAnalyzeBytes);
+        const auto* ptr = reinterpret_cast<const uint8_t*>(payload.data());
+
+        const Frequencies freq = Analyzer::analyze(ptr, sample_len);
+        const HuffmanTreeResult tree = HuffmanBuilder::build(freq);
+        const CodeLengths lengths = HuffmanBuilder::build_length_limited(freq, 15);
+        const auto codes_res = CanonicalCoder::build_codes(lengths);
+        if (!codes_res.ok()) {
+            send_error_json(res, 500, codes_res.error().code, codes_res.error().message);
+            return;
+        }
+        const CodeTable& codes = codes_res.value();
+
+        struct FreqItem {
+            uint8_t byte;
+            uint64_t count;
+        };
+        std::vector<FreqItem> freq_items;
+        freq_items.reserve(freq.unique_symbols);
+        uint64_t total_bits = 0;
+        for (uint16_t s = 0; s < 256; ++s) {
+            if (freq.counts[s] > 0) {
+                freq_items.push_back(FreqItem{static_cast<uint8_t>(s), freq.counts[s]});
+                total_bits += freq.counts[s] * static_cast<uint64_t>(lengths[s]);
+            }
+        }
+
+        std::sort(freq_items.begin(), freq_items.end(), [](const FreqItem& a, const FreqItem& b) {
+            if (a.count != b.count) {
+                return a.count > b.count;
+            }
+            return a.byte < b.byte;
+        });
+
+        json freq_json = json::array();
+        for (std::size_t i = 0; i < freq_items.size() && i < limit; ++i) {
+            const auto& fi = freq_items[i];
+            freq_json.push_back({{"byte", fi.byte},
+                                 {"char", format_byte_label_api(fi.byte)},
+                                 {"count", fi.count}});
+        }
+
+        std::vector<FreqItem> code_order = freq_items;
+        std::sort(code_order.begin(), code_order.end(),
+                  [&lengths](const FreqItem& a, const FreqItem& b) {
+                      if (lengths[a.byte] != lengths[b.byte]) {
+                          return lengths[a.byte] < lengths[b.byte];
+                      }
+                      return a.byte < b.byte;
+                  });
+
+        json codes_json = json::array();
+        for (std::size_t i = 0; i < code_order.size() && i < limit; ++i) {
+            const uint8_t b = code_order[i].byte;
+            const uint8_t len = lengths[b];
+            codes_json.push_back({{"byte", b},
+                                  {"char", format_byte_label_api(b)},
+                                  {"length", len},
+                                  {"code", format_code_bits_api(codes[b].code, len)},
+                                  {"bits", code_order[i].count * static_cast<uint64_t>(len)}});
+        }
+
+        json steps_json = json::array();
+        for (const auto& st : tree.steps) {
+            json left_obj = {
+                {"id", st.left_id},
+                {"sym", st.left_symbol >= 0 ? json(st.left_symbol) : json(nullptr)},
+                {"char",
+                 st.left_symbol >= 0
+                     ? json(format_byte_label_api(static_cast<uint8_t>(st.left_symbol)))
+                     : json("*")},
+                {"w", st.left_weight},
+            };
+            json right_obj = {
+                {"id", st.right_id},
+                {"sym", st.right_symbol >= 0 ? json(st.right_symbol) : json(nullptr)},
+                {"char",
+                 st.right_symbol >= 0
+                     ? json(format_byte_label_api(static_cast<uint8_t>(st.right_symbol)))
+                     : json("*")},
+                {"w", st.right_weight},
+            };
+            steps_json.push_back({{"merge", json::array({left_obj, right_obj})},
+                                  {"result", st.merged_weight},
+                                  {"resultId", st.merged_id}});
+        }
+
+        const double avg_len =
+            (sample_len > 0)
+                ? (static_cast<double>(total_bits) / static_cast<double>(sample_len))
+                : 0.0;
+        const double efficiency =
+            (freq.unique_symbols <= 1 && sample_len > 0)
+                ? 1.0
+                : ((avg_len > 0.0 && freq.entropy > 0.0) ? (freq.entropy / avg_len) : 0.0);
+
+        json why_notes = json::array();
+        if (sample_len > 0 && sample_len < 128) {
+            why_notes.push_back(
+                "Input is tiny (< 128 B): the 36-byte .nzip container and code table overhead "
+                "typically exceed raw savings, triggering stored fallback.");
+        }
+        if (freq.entropy > 7.5) {
+            why_notes.push_back(
+                "High Shannon entropy (> 7.5 bits/byte): byte frequencies are nearly uniform, "
+                "leaving almost no redundancy for order-0 Huffman coding.");
+        }
+        if (sample_len >= 4) {
+            if (ptr[0] == 0xFF && ptr[1] == 0xD8 && ptr[2] == 0xFF) {
+                why_notes.push_back("Detected JPEG signature: image data is already compressed.");
+            } else if (ptr[0] == 0x89 && ptr[1] == 'P' && ptr[2] == 'N' && ptr[3] == 'G') {
+                why_notes.push_back("Detected PNG signature: DEFLATE-compressed image.");
+            } else if (ptr[0] == 'P' && ptr[1] == 'K') {
+                why_notes.push_back("Detected ZIP signature: archive is already compressed.");
+            } else if (ptr[0] == 0x1F && ptr[1] == 0x8B) {
+                why_notes.push_back("Detected gzip signature: stream is already compressed.");
+            } else if (ptr[0] == 'N' && ptr[1] == 'Z' && ptr[2] == 'I' && ptr[3] == 'P') {
+                why_notes.push_back("Detected NanoZip (.nzip) container: already compressed.");
+            }
+        }
+
+        send_json(res, 200,
+                  json{{"size", payload.size()},
+                       {"analyzedSize", sample_len},
+                       {"sampled", sampled},
+                       {"unique", freq.unique_symbols},
+                       {"entropy", freq.entropy},
+                       {"avgCodeLength", avg_len},
+                       {"efficiency", efficiency},
+                       {"totalBits", total_bits},
+                       {"sha256", Sha256::hex(ptr, sample_len)},
+                       {"whyNotes", why_notes},
+                       {"frequencies", freq_json},
+                       {"codes", codes_json},
+                       {"tree", tree_node_to_json(tree.root.get())},
+                       {"steps", steps_json}});
+    });
+
+    // POST /api/v1/hexview
+    server_->Post("/api/v1/hexview", [this](const httplib::Request& req, httplib::Response& res) {
+        apply_security_headers(res, true);
+        if (!check_same_origin(req, res) || !check_rate_limit(req, res)) {
+            return;
+        }
+        if (!req.has_file("file")) {
+            send_error_json(res, 400, ErrorCode::EmptyInput, "Missing 'file' upload");
+            return;
+        }
+        const auto f = req.get_file_value("file");
+        const std::size_t inspect_len = std::min<std::size_t>(f.content.size(), 512);
+        const auto* ptr = reinterpret_cast<const uint8_t*>(f.content.data());
+
+        json bytes_arr = json::array();
+        for (std::size_t i = 0; i < inspect_len; ++i) {
+            bytes_arr.push_back(ptr[i]);
+        }
+
+        send_json(res, 200,
+                  json{{"fileSize", f.content.size()},
+                       {"inspectedBytes", inspect_len},
+                       {"bytes", bytes_arr},
+                       {"fields", annotate_nzip_fields(ptr, f.content.size())}});
+    });
+
+    // GET /api/v1/history
+    server_->Get("/api/v1/history", [this](const httplib::Request& req, httplib::Response& res) {
+        apply_security_headers(res, true);
+        std::size_t limit = 50;
+        std::size_t offset = 0;
+        if (req.has_param("limit")) {
+            const long v = std::strtol(req.get_param_value("limit").c_str(), nullptr, 10);
+            if (v > 0 && v <= 500) {
+                limit = static_cast<std::size_t>(v);
+            }
+        }
+        if (req.has_param("offset")) {
+            const long v = std::strtol(req.get_param_value("offset").c_str(), nullptr, 10);
+            if (v >= 0) {
+                offset = static_cast<std::size_t>(v);
+            }
+        }
+
+        const auto [items, total] = history_->list(limit, offset);
+        json arr = json::array();
+        for (const auto& e : items) {
+            JobSnapshot snap;
+            const bool downloadable =
+                !e.job_id.empty() && jobs_->get_job(e.job_id, snap) && snap.state == JobState::Done &&
+                !snap.result_path.empty();
+            arr.push_back({{"id", e.id},
+                           {"time", e.time},
+                           {"op", e.op},
+                           {"name", e.name},
+                           {"originalSize", e.original_size},
+                           {"compressedSize", e.compressed_size},
+                           {"percentSaved", e.percent_saved},
+                           {"ratio", e.ratio},
+                           {"algo", e.algo},
+                           {"durationMs", e.duration_ms},
+                           {"download",
+                            downloadable ? json("/api/v1/jobs/" + e.job_id + "/download")
+                                         : json(nullptr)}});
+        }
+        send_json(res, 200, json{{"items", arr}, {"total", total}});
+    });
+
+    // DELETE /api/v1/history/{id}
+    server_->Delete(R"(/api/v1/history/([a-zA-Z0-9_-]+))",
+                    [this](const httplib::Request& req, httplib::Response& res) {
+                        apply_security_headers(res, true);
+                        if (!check_same_origin(req, res)) {
+                            return;
+                        }
+                        const std::string id = req.matches[1].str();
+                        if (!history_->remove(id)) {
+                            send_error_json(res, 404, ErrorCode::FileNotFound,
+                                            "History entry not found");
+                            return;
+                        }
+                        send_json(res, 200, json{{"deleted", id}});
+                    });
+
+    // DELETE /api/v1/history
+    server_->Delete("/api/v1/history", [this](const httplib::Request& req, httplib::Response& res) {
+        apply_security_headers(res, true);
+        if (!check_same_origin(req, res)) {
+            return;
+        }
+        history_->clear();
+        send_json(res, 200, json{{"cleared", true}});
+    });
+
+    // POST /api/v1/bench
+    server_->Post("/api/v1/bench", [this](const httplib::Request& req, httplib::Response& res) {
+        apply_security_headers(res, true);
+        if (!check_same_origin(req, res) || !check_rate_limit(req, res)) {
+            return;
+        }
+        if (!req.has_file("file")) {
+            send_error_json(res, 400, ErrorCode::EmptyInput, "Missing 'file' upload");
+            return;
+        }
+        const auto f = req.get_file_value("file");
+        if (f.content.size() > config_.max_upload_bytes()) {
+            send_error_json(res, 413, ErrorCode::UploadTooLarge, "Upload exceeds limit");
+            return;
+        }
+
+        auto dir_res = jobs_->allocate_job_dir();
+        if (!dir_res.ok()) {
+            send_error_json(res, 500, dir_res.error().code, dir_res.error().message);
+            return;
+        }
+        const fs::path job_dir = dir_res.value().second;
+        const fs::path bench_in = job_dir / "bench_input.bin";
+        {
+            std::ofstream out(bench_in, std::ios::binary | std::ios::trunc);
+            if (!f.content.empty()) {
+                out.write(f.content.data(), static_cast<std::streamsize>(f.content.size()));
+            }
+        }
+
+        const auto rep = BenchmarkRunner::run_on_file(bench_in.string());
+        std::error_code ec;
+        fs::remove_all(job_dir, ec);
+
+        json results_json = json::array();
+        for (const auto& r : rep.results) {
+            results_json.push_back({{"tool", r.tool},
+                                    {"size", r.size},
+                                    {"compressMs", r.compress_ms},
+                                    {"decompressMs", r.decompress_ms}});
+        }
+        send_json(res, 200,
+                  json{{"originalSize", rep.original_size},
+                       {"results", results_json},
+                       {"skipped", rep.skipped}});
+    });
+
+    // GET /api/v1/bench/corpus
+    server_->Get("/api/v1/bench/corpus",
+                 [this](const httplib::Request& req, httplib::Response& res) {
+                     apply_security_headers(res, true);
+                     if (!check_rate_limit(req, res)) {
+                         return;
+                     }
+                     const auto rep = BenchmarkRunner::run_sample_corpus();
+                     json corpora_json = json::array();
+                     for (const auto& c : rep.corpora) {
+                         json r_arr = json::array();
+                         for (const auto& r : c.results) {
+                             r_arr.push_back({{"tool", r.tool},
+                                              {"size", r.size},
+                                              {"compressMs", r.compress_ms},
+                                              {"decompressMs", r.decompress_ms}});
+                         }
+                         corpora_json.push_back({{"name", c.name},
+                                                 {"originalSize", c.original_size},
+                                                 {"results", r_arr}});
+                     }
+                     send_json(res, 200,
+                               json{{"corpora", corpora_json}, {"skipped", rep.skipped}});
+                 });
 
     // GET /api/v1/jobs/{id}
     server_->Get(R"(/api/v1/jobs/([a-fA-F0-9]+))",

@@ -4,6 +4,7 @@
 #include "nanozip/huffman.hpp"
 #include "nanozip/nanozip.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>

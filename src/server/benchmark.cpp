@@ -48,29 +48,39 @@ bool exec_tool(const std::vector<std::string>& argv, const std::string& stdin_pa
     if (pid == 0) {
         if (!stdin_path.empty()) {
             const int fd_in = ::open(stdin_path.c_str(), O_RDONLY);
-            if (fd_in < 0) {
+            if (fd_in < 0 || ::dup2(fd_in, STDIN_FILENO) < 0) {
+                if (fd_in >= 0) {
+                    ::close(fd_in);
+                }
                 ::_exit(127);
             }
-            ::dup2(fd_in, STDIN_FILENO);
             ::close(fd_in);
         }
         if (!stdout_path.empty()) {
             const int fd_out = ::open(stdout_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-            if (fd_out < 0) {
+            if (fd_out < 0 || ::dup2(fd_out, STDOUT_FILENO) < 0) {
+                if (fd_out >= 0) {
+                    ::close(fd_out);
+                }
                 ::_exit(127);
             }
-            ::dup2(fd_out, STDOUT_FILENO);
             ::close(fd_out);
         } else {
             const int fd_null = ::open("/dev/null", O_WRONLY);
             if (fd_null >= 0) {
-                ::dup2(fd_null, STDOUT_FILENO);
+                if (::dup2(fd_null, STDOUT_FILENO) < 0) {
+                    ::close(fd_null);
+                    ::_exit(127);
+                }
                 ::close(fd_null);
             }
         }
         const int fd_err = ::open("/dev/null", O_WRONLY);
         if (fd_err >= 0) {
-            ::dup2(fd_err, STDERR_FILENO);
+            if (::dup2(fd_err, STDERR_FILENO) < 0) {
+                ::close(fd_err);
+                ::_exit(127);
+            }
             ::close(fd_err);
         }
 

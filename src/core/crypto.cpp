@@ -12,9 +12,11 @@ namespace nanozip {
 namespace {
 
 #ifdef NANOZIP_HAS_SODIUM
-void ensure_sodium_init() {
+bool ensure_sodium_init() {
     static std::once_flag once;
-    std::call_once(once, []() { (void)sodium_init(); });
+    static bool initialized = false;
+    std::call_once(once, []() { initialized = (sodium_init() >= 0); });
+    return initialized;
 }
 
 struct SecretKeyGuard {
@@ -25,7 +27,9 @@ struct SecretKeyGuard {
 Result<void> derive_key(const std::string& password,
                         const std::array<uint8_t, EncryptionHeader::kSaltBytes>& salt,
                         uint32_t params_id, SecretKeyGuard& out_key) {
-    ensure_sodium_init();
+    if (!ensure_sodium_init()) {
+        return Result<void>::failure(ErrorCode::WriteError, "Failed initializing libsodium");
+    }
     unsigned long long ops = crypto_pwhash_OPSLIMIT_INTERACTIVE;
     std::size_t mem = crypto_pwhash_MEMLIMIT_INTERACTIVE;
     if (params_id == static_cast<uint32_t>(KdfPreset::Moderate)) {
@@ -100,7 +104,10 @@ Result<EncryptionHeader> CryptoStreamWriter::init(const std::string& password, K
         return Result<EncryptionHeader>::failure(ErrorCode::BadPassword,
                                                  "Password cannot be empty");
     }
-    ensure_sodium_init();
+    if (!ensure_sodium_init()) {
+        return Result<EncryptionHeader>::failure(ErrorCode::WriteError,
+                                                 "Failed initializing libsodium");
+    }
 
     EncryptionHeader hdr;
     hdr.params_id = static_cast<uint32_t>(preset);
@@ -155,7 +162,9 @@ Result<void> CryptoStreamReader::init(const std::string& password, const Encrypt
                                      "Password required to decrypt this file",
                                      "Supply the password via --password or the UI field.");
     }
-    ensure_sodium_init();
+    if (!ensure_sodium_init()) {
+        return Result<void>::failure(ErrorCode::WriteError, "Failed initializing libsodium");
+    }
 
     SecretKeyGuard key;
     auto k_res = derive_key(password, header.salt, header.params_id, key);

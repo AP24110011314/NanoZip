@@ -3,6 +3,7 @@
 #include "nanozip/crc32.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cstring>

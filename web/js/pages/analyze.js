@@ -1,4 +1,5 @@
 import { analyzeInput, inspectHexview } from "../api.js";
+import { initSpotlight, initStagger } from "../fx.js";
 import { renderHistogram } from "../histogram.js";
 import { formatBytes } from "../stats.js";
 import { initTheme } from "../theme.js";
@@ -98,6 +99,8 @@ function renderCodeTable() {
   els.codeBody.replaceChildren();
   for (const r of rows) {
     const tr = document.createElement("tr");
+    tr.className = "code-row-hover";
+    tr.tabIndex = 0;
     const tdByte = document.createElement("td");
     tdByte.className = "mono";
     tdByte.textContent = String(r.byte);
@@ -114,6 +117,16 @@ function renderCodeTable() {
     tdBits.className = "mono";
     tdBits.textContent = String(r.bits);
     tr.append(tdByte, tdSym, tdLen, tdCode, tdBits);
+    const toggleTreeHighlight = (on) => {
+      const svg = els.treeWrap.querySelector("svg");
+      if (svg && typeof svg.__highlightSymbol === "function") {
+        svg.__highlightSymbol(r.byte, on);
+      }
+    };
+    tr.addEventListener("mouseenter", () => toggleTreeHighlight(true));
+    tr.addEventListener("focus", () => toggleTreeHighlight(true));
+    tr.addEventListener("mouseleave", () => toggleTreeHighlight(false));
+    tr.addEventListener("blur", () => toggleTreeHighlight(false));
     els.codeBody.appendChild(tr);
   }
 }
@@ -230,6 +243,8 @@ function renderAnalysis(data) {
   renderStepView();
   renderPlayground();
   els.results.classList.remove("hidden");
+  initStagger(els.results);
+  initSpotlight(els.results);
 }
 
 async function runAnalyzeForm(fd) {

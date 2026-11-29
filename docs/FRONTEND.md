@@ -67,38 +67,54 @@ Sections: what is compression, lossless vs lossy, frequencies, building the tree
 |---|---|
 | Name | NanoZip |
 | Tagline | Small files. Zero loss. |
-| Logo | Compact "NZ" monogram made from a tiny binary tree glyph (SVG) |
-| Primary color | Indigo `#4F46E5` |
+| Logo | Compact "NZ" monogram binary tree glyph (SVG), subtle float + hover sparkle |
+| Primary color | Indigo `#4F46E5` (`#818CF8` in dark mode) |
 | Accent | Teal `#14B8A6` for savings, amber `#F59E0B` for warnings, red `#EF4444` for errors |
-| Neutrals | Slate scale; dark mode surface `#0F172A` |
+| Neutrals | Slate scale; dark mode surface `#0F172A` with frosted glass overlays |
+| Glassmorphism | Fixed 4-blob pastel/glow aurora canvas (`transform`/`opacity` loops + subtle inline SVG grain) beneath `backdrop-filter: blur(20px) saturate(165%)` top-level cards and `blur(24px) saturate(180%)` floating sticky header, with `@supports not (backdrop-filter: blur(1px))` opaque fallback |
+| Contrast | Text contrast >= 4.5:1 on every frosted glass panel in both themes |
 | Fonts | System UI stack for text, `ui-monospace` for codes and bits |
-| Style | Rounded 12px cards, generous spacing, subtle shadows |
+| Style | Rounded 14px glass cards, generous bottom spacing above dock, soft layered shadows |
 
-Define colors as CSS custom properties; dark mode via `prefers-color-scheme` plus a manual toggle stored in `localStorage`.
+### Theme Initialization (Zero-Flash Dark Mode)
+
+1. `web/js/theme-init.js` loads synchronously as a classic script (`no defer`, `no module`) in `<head>` **before** all stylesheets, immediately sets `html.classList.add("no-transitions")`, reads `localStorage["nanozip-theme"]` (wrapped in `try/catch`) with `matchMedia("(prefers-color-scheme: dark)")` fallback, and assigns `document.documentElement.dataset.theme` + `style.colorScheme`.
+2. `web/css/base.css` sets dark CSS variables under both `:root[data-theme="dark"]` and `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { ... } }`, sets solid `background-color` on `html`, enables `@view-transition { navigation: auto; }`, and suppresses transitions while `html.no-transitions` is set.
+3. `web/js/theme.js` syncs `#theme-toggle` on load and removes `no-transitions` via double `requestAnimationFrame` after `DOMContentLoaded` so color crossfades run only on explicit toggle clicks.
+
+### Motion Rules & Reduced Motion
+
+- Animate **only `transform` and `opacity`** (`auroraDrift1..4`, staggered `riseIn` via CSS `--i`, sliding `.nav-pill`, cursor spotlight via `--mx`/`--my`, button shimmer sweep, dropzone breathe/bob, progress flow, count-up stat tiles, histogram `scaleY` stagger, tree SVG `stroke-dashoffset` edge draw & merge node pulse).
+- Avoid nesting `backdrop-filter` inside child elements to sustain 60 fps scrolling.
+- Under `@media (prefers-reduced-motion: reduce)`, drifting blobs, spotlight, shimmer sweep, idle dropzone bob, logo float, node pulse, and number count-up are disabled, leaving clean opacity state changes.
 
 ## 8. Frontend code structure
 
 ```
 web/
-├── index.html …            # one HTML file per page
+├── index.html …            # one HTML file per page (+ theme-init.js first in <head>)
 ├── css/
-│   ├── base.css            # tokens, reset, typography
-│   ├── components.css      # cards, buttons, dropzone, tables, progress
-│   └── pages.css
+│   ├── base.css            # tokens, dark mode, @view-transition, reset, typography
+│   ├── glass.css           # aurora background, glass panels, spotlight, nav pill, fallbacks
+│   ├── motion.css          # transform/opacity keyframes, stagger, Lab animations, reduced motion
+│   ├── components.css      # header/footer, cards, buttons, dropzone, progress, tiles
+│   └── pages.css           # page layouts, charts, tables, lab inspectors
 ├── js/
+│   ├── theme-init.js       # sync blocking pre-paint theme setter (<head>)
+│   ├── theme.js            # toggle handler & post-paint transition unlock
+│   ├── fx.js               # stagger (--i), spotlight (--mx/--my), nav pill, count-up
 │   ├── api.js              # fetch wrappers, error mapping
 │   ├── events.js           # SSE helper with reconnect
 │   ├── dropzone.js
 │   ├── stats.js            # formatting only (bytes, %, ratio)
-│   ├── tree-view.js        # SVG tree layout and animation
+│   ├── tree-view.js        # SVG tree layout, animations & row highlight sync
 │   ├── histogram.js
 │   ├── charts.js           # simple SVG bar charts
-│   ├── theme.js
 │   └── pages/ home.js analyze.js history.js benchmark.js learn.js
 └── assets/ logo.svg favicon.svg icons/
 ```
 
-Rules: no inline event handlers; escape all file names before inserting into the DOM; no external CDNs, so it works offline.
+Rules: strict CSP (`no inline <script>`, `no inline <style>`, `no style="..."` attributes, `no inline event handlers`), escape all filenames via `textContent`, no external CDNs.
 
 ## 9. UX states
 
@@ -118,10 +134,12 @@ Latest Safari, Chrome, Firefox, Edge. Uses `fetch`, `EventSource`, ES modules, a
 
 ## 12. Frontend acceptance checklist
 
-- [ ] Drag and drop works for one file and for multiple files.
-- [ ] Progress updates and Cancel stops the job.
-- [ ] Result stats match CLI output for the same file.
-- [ ] Downloaded `.nzip` decompresses identically in the CLI.
-- [ ] Tree builder animation matches the code table.
-- [ ] Dark mode and mobile layout look correct.
-- [ ] No request ever targets port 5000 or 7000.
+- [x] Drag and drop works for one file and for multiple files.
+- [x] Progress updates and Cancel stops the job.
+- [x] Result stats match CLI output for the same file.
+- [x] Downloaded `.nzip` decompresses identically in the CLI.
+- [x] Tree builder animation matches the code table; hovering code rows highlights the matching path.
+- [x] Dark mode renders with zero light flash on cold load/navigation (including Slow 3G) and mobile layout works cleanly.
+- [x] Reduced motion (`prefers-reduced-motion: reduce`) disables ambient/spotlight/shimmer animations.
+- [x] Strict CSP holds: zero inline `<script>`, zero inline `style`, zero external CDNs.
+- [x] No request ever targets port 5000 or 7000.

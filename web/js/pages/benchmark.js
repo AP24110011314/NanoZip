@@ -1,5 +1,6 @@
 import { runBench, runBenchCorpus } from "../api.js";
 import { renderBarChart } from "../charts.js";
+import { initSpotlight, initStagger } from "../fx.js";
 import { formatBytes } from "../stats.js";
 import { initTheme } from "../theme.js";
 
@@ -7,6 +8,7 @@ initTheme();
 
 const els = {
   fileInput: document.getElementById("bench-file-input"),
+  fileName: document.getElementById("bench-file-name"),
   fileBtn: document.getElementById("bench-file-btn"),
   corpusBtn: document.getElementById("bench-corpus-btn"),
   status: document.getElementById("bench-status"),
@@ -94,7 +96,11 @@ function showSkipped(skipped) {
 }
 
 els.fileInput.addEventListener("change", () => {
-  els.fileBtn.disabled = !(els.fileInput.files && els.fileInput.files.length > 0);
+  const f = els.fileInput.files && els.fileInput.files[0];
+  els.fileBtn.disabled = !f;
+  if (els.fileName) {
+    els.fileName.textContent = f ? `${f.name} (${formatBytes(f.size)})` : "No file selected";
+  }
 });
 
 els.fileBtn.addEventListener("click", async () => {
@@ -107,6 +113,8 @@ els.fileBtn.addEventListener("click", async () => {
   const rep = await runBench(fd);
   showSkipped(rep.skipped);
   els.output.appendChild(renderReportBlock(f.name, rep.originalSize, rep.results || []));
+  initStagger(els.output);
+  initSpotlight(els.output);
   els.status.textContent = "Benchmark complete.";
 });
 
@@ -118,5 +126,7 @@ els.corpusBtn.addEventListener("click", async () => {
   for (const c of rep.corpora || []) {
     els.output.appendChild(renderReportBlock(c.name, c.originalSize, c.results || []));
   }
+  initStagger(els.output);
+  initSpotlight(els.output);
   els.status.textContent = "Sample corpus complete.";
 });

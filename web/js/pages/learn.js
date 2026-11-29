@@ -1,4 +1,5 @@
 import { analyzeInput } from "../api.js";
+import "../fx.js";
 import { renderHistogram } from "../histogram.js";
 import { initTheme } from "../theme.js";
 import { renderHuffmanTree } from "../tree-view.js";

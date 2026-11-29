@@ -1,26 +1,24 @@
 .hero {
   text-align: center;
-  padding: 1rem 0 1.5rem;
+  padding: 0.85rem 0 1.45rem;
 }
 
 .hero h1 {
   margin: 0 0 0.4rem;
-  font-size: clamp(1.75rem, 3.2vw, 2.35rem);
+  font-size: clamp(1.75rem, 3.2vw, 2.4rem);
   letter-spacing: -0.02em;
 }
 
 .hero p {
   margin: 0 auto;
-  max-width: 560px;
+  max-width: 580px;
   color: var(--text-muted);
 }
 
 .mode-tabs {
   display: inline-flex;
-  background: var(--surface-alt);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.25rem;
+  border-radius: 11px;
+  padding: 0.28rem;
   gap: 0.25rem;
   margin-bottom: 1.1rem;
 }
@@ -28,7 +26,7 @@
 .mode-tab {
   border: none;
   background: transparent;
-  padding: 0.45rem 1rem;
+  padding: 0.45rem 1.05rem;
   border-radius: 8px;
   font-weight: 600;
   font-size: 0.9rem;
@@ -36,10 +34,14 @@
   cursor: pointer;
 }
 
-.mode-tab.active {
-  background: var(--surface);
+.mode-tab:hover {
   color: var(--text);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.mode-tab.active {
+  background: var(--glass-bg);
+  color: var(--text);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
 }
 
 .text-editor {
@@ -56,10 +58,8 @@
 
 .options-panel {
   margin-top: 1rem;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0.75rem 1rem;
-  background: var(--surface-alt);
+  border-radius: 12px;
+  padding: 0.8rem 1rem;
 }
 
 .options-panel summary {
@@ -75,11 +75,20 @@
   margin-top: 0.85rem;
 }
 
+.options-note {
+  margin: 0.65rem 0 0;
+  font-size: 0.82rem;
+}
+
 .field {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
   font-size: 0.88rem;
+}
+
+.field-spaced {
+  margin-top: 0.85rem;
 }
 
 .field label {
@@ -93,7 +102,7 @@
   padding: 0.48rem 0.65rem;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--glass-bg);
 }
 
 .actions-row {
@@ -117,7 +126,7 @@
   margin: 0.85rem 0 1rem;
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 0.55rem;
 }
 
 .ratio-row {
@@ -133,6 +142,7 @@
   background: var(--surface-alt);
   border-radius: 999px;
   overflow: hidden;
+  border: 1px solid var(--border);
 }
 
 .ratio-fill-orig {
@@ -147,7 +157,9 @@
 
 .ratio-fill-comp {
   height: 100%;
-  background: var(--accent);
+  width: 0%;
+  background: linear-gradient(90deg, var(--primary), var(--accent-bright));
+  transition: width 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .result-actions {
@@ -178,15 +190,13 @@
   padding: 0.45rem 0.7rem;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--glass-bg);
 }
 
 .viz-wrap {
   width: 100%;
   overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--surface-alt);
+  border-radius: 12px;
   padding: 0.75rem;
 }
 
@@ -208,7 +218,7 @@
 
 .hist-bar:hover,
 .hist-bar:focus {
-  fill: var(--accent);
+  fill: var(--accent-bright);
 }
 
 .svg-label {
@@ -219,12 +229,12 @@
 
 .tree-edge {
   stroke: var(--border);
-  stroke-width: 2;
+  stroke-width: 2.2;
 }
 
 .tree-edge-active {
-  stroke: var(--accent);
-  stroke-width: 3;
+  stroke: var(--accent-bright);
+  stroke-width: 3.2;
 }
 
 .tree-bit {
@@ -252,7 +262,7 @@
 }
 
 .tree-path-active {
-  stroke: var(--accent);
+  stroke: var(--accent-bright);
   stroke-width: 3;
 }
 
@@ -271,7 +281,7 @@
 }
 
 .chart-track {
-  fill: var(--surface);
+  fill: var(--surface-alt);
 }
 
 .chart-bar-primary {
@@ -279,7 +289,7 @@
 }
 
 .chart-bar-secondary {
-  fill: var(--accent);
+  fill: var(--accent-bright);
 }
 
 .data-table-wrap {
@@ -296,13 +306,17 @@
 .data-table th,
 .data-table td {
   text-align: left;
-  padding: 0.55rem 0.65rem;
+  padding: 0.6rem 0.7rem;
   border-bottom: 1px solid var(--border);
 }
 
 .data-table th {
   color: var(--text-muted);
   font-weight: 600;
+  cursor: pointer;
+}
+
+.data-table tr.code-row-hover {
   cursor: pointer;
 }
 
@@ -314,10 +328,8 @@
 }
 
 .chip {
-  padding: 0.25rem 0.55rem;
+  padding: 0.25rem 0.6rem;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--surface-alt);
   font-family: var(--font-mono);
   font-size: 0.8rem;
 }
@@ -339,8 +351,6 @@
 .hex-byte {
   padding: 0.15rem 0.35rem;
   border-radius: 4px;
-  background: var(--surface-alt);
-  border: 1px solid var(--border);
 }
 
 .playground-tokens {
@@ -351,10 +361,8 @@
 }
 
 .token-box {
-  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.3rem 0.5rem;
-  background: var(--surface-alt);
   text-align: center;
   font-family: var(--font-mono);
   font-size: 0.82rem;
@@ -365,4 +373,3 @@
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 1rem;
 }
-

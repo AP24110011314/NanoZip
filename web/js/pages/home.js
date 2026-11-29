@@ -13,6 +13,7 @@ import {
 } from "../api.js";
 import { setupDropzone } from "../dropzone.js";
 import { subscribeJobEvents } from "../events.js";
+import { animateCountUp, initSpotlight, initStagger } from "../fx.js";
 import { formatBytes, formatDuration, formatPercent, formatRatio } from "../stats.js";
 import { initTheme } from "../theme.js";
 
@@ -101,7 +102,13 @@ function setProgress(pct, stage) {
   els.progressFill.style.width = `${clamped}%`;
   els.progressTrack.setAttribute("aria-valuenow", String(Math.round(clamped)));
   els.progressPct.textContent = `${Math.round(clamped)}%`;
-  els.progressStage.textContent = stage || "processing";
+  const nextStage = stage || "processing";
+  if (els.progressStage.textContent !== nextStage) {
+    els.progressStage.classList.remove("stage-fade");
+    void els.progressStage.offsetWidth;
+    els.progressStage.textContent = nextStage;
+    els.progressStage.classList.add("stage-fade");
+  }
 }
 
 function isNzarSelected() {
@@ -190,11 +197,15 @@ async function refreshEstimate() {
 
 function renderResult(job) {
   const s = job.stats || {};
-  els.statOrig.textContent = formatBytes(s.originalSize);
-  els.statComp.textContent = formatBytes(s.compressedSize);
-  els.statSaved.textContent = `${formatBytes(s.spaceSaved)} (${formatPercent(s.percentSaved)})`;
-  els.statRatio.textContent = formatRatio(s.ratio);
-  els.statBpb.textContent = `${(Number(s.bitsPerByte) || 0).toFixed(2)} b/B`;
+  animateCountUp(els.statOrig, s.originalSize, (v) => formatBytes(Math.round(v)));
+  animateCountUp(els.statComp, s.compressedSize, (v) => formatBytes(Math.round(v)));
+  animateCountUp(
+    els.statSaved,
+    s.spaceSaved,
+    (v) => `${formatBytes(Math.round(v))} (${formatPercent(s.percentSaved)})`
+  );
+  animateCountUp(els.statRatio, s.ratio, (v) => formatRatio(v));
+  animateCountUp(els.statBpb, s.bitsPerByte, (v) => `${v.toFixed(2)} b/B`);
   els.statTime.textContent = `${formatDuration(s.durationMs)} (${(Number(s.throughputMBps) || 0).toFixed(1)} MiB/s)`;
 
   els.barOrigLabel.textContent = formatBytes(s.originalSize);
@@ -203,7 +214,10 @@ function renderResult(job) {
     s.originalSize > 0
       ? Math.min(100, Math.max(2, (s.compressedSize / s.originalSize) * 100))
       : 100;
-  els.barCompFill.style.width = `${pctWidth.toFixed(1)}%`;
+  els.barCompFill.style.width = "0%";
+  requestAnimationFrame(() => {
+    els.barCompFill.style.width = `${pctWidth.toFixed(1)}%`;
+  });
 
   const grewOrStored = Boolean(s.storedFallback) || s.compressedSize >= s.originalSize;
   els.storedNotice.classList.toggle("hidden", !grewOrStored || job.type !== "compress");
@@ -212,6 +226,8 @@ function renderResult(job) {
   els.verifyResultBtn.classList.toggle("hidden", job.type !== "compress");
   els.verifyBadge.classList.add("hidden");
   els.resultCard.classList.remove("hidden");
+  initStagger(els.resultCard);
+  initSpotlight(els.resultCard);
 }
 
 async function finishPolling(jobId) {

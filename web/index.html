@@ -3,17 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#eef2ff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)">
+  <script src="/js/theme-init.js"></script>
   <title>NanoZip — Small files. Zero loss.</title>
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/glass.css">
+  <link rel="stylesheet" href="/css/motion.css">
   <link rel="stylesheet" href="/css/components.css">
   <link rel="stylesheet" href="/css/pages.css">
 </head>
 <body>
+  <div class="aurora-bg" aria-hidden="true">
+    <span class="aurora-blob aurora-1"></span>
+    <span class="aurora-blob aurora-2"></span>
+    <span class="aurora-blob aurora-3"></span>
+    <span class="aurora-blob aurora-4"></span>
+  </div>
   <header class="site-header">
     <div class="header-inner">
       <a class="brand" href="/">
-        <img src="/assets/logo.svg" alt="" width="32" height="32">
+        <span class="brand-logo-wrap">
+          <img src="/assets/logo.svg" alt="" width="32" height="32">
+          <span class="brand-sparkle" aria-hidden="true"></span>
+        </span>
         <span>NanoZip</span>
       </a>
       <nav class="nav-links" aria-label="Main navigation">
@@ -42,6 +57,13 @@
 
       <div id="file-input-section">
         <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop file(s) here or click to select">
+          <span class="dropzone-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 16V4"/>
+              <path d="M7 9l5-5 5 5"/>
+              <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+            </svg>
+          </span>
           <p class="dropzone-title">Drag &amp; drop one or more files here, or click to browse</p>
           <p class="dropzone-sub">Single file -> .nzip · Multiple files -> .nzar archive · Drop .nzip/.nzar in Decompress mode.</p>
           <input id="file-input" type="file" multiple class="hidden">
@@ -83,10 +105,10 @@
             <input id="password-input" type="password" autocomplete="new-password" placeholder="Optional Argon2id + XChaCha20-Poly1305">
           </div>
         </div>
-        <p class="muted" style="margin-top:8px;">Note: encryption protects file contents after compression, not file size or localhost plain-HTTP transport.</p>
+        <p class="muted options-note">Note: encryption protects file contents after compression, not file size or localhost plain-HTTP transport.</p>
       </details>
 
-      <div id="decompress-password-row" class="field hidden" style="margin-top:12px;">
+      <div id="decompress-password-row" class="field field-spaced hidden">
         <label for="decompress-password-input">Decryption password (only if .nzip is encrypted)</label>
         <input id="decompress-password-input" type="password" autocomplete="current-password" placeholder="Leave blank for unencrypted .nzip files">
       </div>

@@ -1,4 +1,5 @@
 import { clearHistory, deleteHistoryEntry, getHistory } from "../api.js";
+import "../fx.js";
 import { formatBytes, formatPercent } from "../stats.js";
 import { initTheme } from "../theme.js";
 

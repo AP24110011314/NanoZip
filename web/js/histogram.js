@@ -42,6 +42,7 @@ export function renderHistogram(containerEl, frequencies, totalBytes, tooltipEl)
     rect.setAttribute("height", Math.max(2, barH).toFixed(1));
     rect.setAttribute("rx", "4");
     rect.setAttribute("class", "hist-bar");
+    rect.style.setProperty("--i", String(idx));
     rect.setAttribute("tabindex", "0");
 
     const pct = ((item.count / totalBytes) * 100).toFixed(2);

@@ -3,16 +3,34 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#eef2ff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)">
+  <script src="/js/theme-init.js"></script>
   <title>NanoZip — Benchmark</title>
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/glass.css">
+  <link rel="stylesheet" href="/css/motion.css">
   <link rel="stylesheet" href="/css/components.css">
   <link rel="stylesheet" href="/css/pages.css">
 </head>
 <body>
+  <div class="aurora-bg" aria-hidden="true">
+    <span class="aurora-blob aurora-1"></span>
+    <span class="aurora-blob aurora-2"></span>
+    <span class="aurora-blob aurora-3"></span>
+    <span class="aurora-blob aurora-4"></span>
+  </div>
   <header class="site-header">
     <div class="header-inner">
-      <a class="brand" href="/"><img src="/assets/logo.svg" alt="" width="32" height="32"><span>NanoZip</span></a>
+      <a class="brand" href="/">
+        <span class="brand-logo-wrap">
+          <img src="/assets/logo.svg" alt="" width="32" height="32">
+          <span class="brand-sparkle" aria-hidden="true"></span>
+        </span>
+        <span>NanoZip</span>
+      </a>
       <nav class="nav-links" aria-label="Main navigation">
         <a class="nav-link" href="/">Compress</a>
         <a class="nav-link" href="/analyze">Huffman Lab</a>
@@ -32,8 +50,10 @@
 
     <section class="card">
       <div class="toolbar">
-        <div class="toolbar-group">
-          <input id="bench-file-input" type="file">
+        <div class="toolbar-group file-picker-row">
+          <input id="bench-file-input" type="file" class="hidden">
+          <label for="bench-file-input" class="btn btn-sm glass-file-btn">Choose File…</label>
+          <span id="bench-file-name" class="file-name-label muted mono">No file selected</span>
           <button id="bench-file-btn" class="btn btn-primary btn-sm" type="button" disabled>Benchmark Uploaded File</button>
         </div>
         <button id="bench-corpus-btn" class="btn btn-sm" type="button">Run Sample Corpus</button>
@@ -42,7 +62,20 @@
       <div id="bench-skipped" class="notice notice-amber hidden"></div>
     </section>
 
-    <section id="bench-output"></section>
+    <section id="bench-output">
+      <section class="card bench-empty" aria-label="Benchmark overview">
+        <div class="bench-empty-visual" aria-hidden="true">
+          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="20" x2="20" y2="20"/>
+            <rect x="6" y="11" width="3" height="7" rx="1"/>
+            <rect x="11" y="6" width="3" height="12" rx="1"/>
+            <rect x="16" y="13" width="3" height="5" rx="1"/>
+          </svg>
+        </div>
+        <h2>Ready to Compare Algorithms</h2>
+        <p class="muted">Choose a local file above or click <strong>Run Sample Corpus</strong> to chart compression ratio and speed across NanoZip (<span class="mono">huffman</span>, <span class="mono">lz77h</span>), <span class="mono">gzip</span>, <span class="mono">bzip2</span>, <span class="mono">xz</span>, and <span class="mono">zip</span>.</p>
+      </section>
+    </section>
   </main>
 
   <footer class="site-footer">

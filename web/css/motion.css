@@ -1,0 +1,326 @@
+@keyframes auroraDrift1 {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(6vw, 4vh, 0) scale(1.08);
+    opacity: 0.88;
+  }
+  100% {
+    transform: translate3d(-4vw, 8vh, 0) scale(0.96);
+    opacity: 0.76;
+  }
+}
+
+@keyframes auroraDrift2 {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.68;
+  }
+  50% {
+    transform: translate3d(-7vw, 6vh, 0) scale(1.06);
+    opacity: 0.84;
+  }
+  100% {
+    transform: translate3d(4vw, -5vh, 0) scale(0.95);
+    opacity: 0.7;
+  }
+}
+
+@keyframes auroraDrift3 {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: translate3d(5vw, -6vh, 0) scale(1.1);
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate3d(-6vw, -2vh, 0) scale(0.97);
+    opacity: 0.68;
+  }
+}
+
+@keyframes auroraDrift4 {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate3d(7vw, -7vh, 0) scale(1.09);
+    opacity: 0.72;
+  }
+}
+
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes slideInPanel {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes logoFloat {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -2.5px, 0);
+  }
+}
+
+@keyframes sparklePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.4) rotate(0deg);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.2) rotate(45deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.6) rotate(90deg);
+  }
+}
+
+@keyframes dropzoneBreathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(79, 70, 229, 0), var(--glass-highlight);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.08), var(--glass-highlight);
+  }
+}
+
+@keyframes dropIconBob {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+@keyframes progressFlow {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes barGrowY {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes edgeDraw {
+  from {
+    stroke-dashoffset: 420;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes nodePulse {
+  0%,
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 0 rgba(245, 158, 11, 0));
+  }
+  50% {
+    transform: scale(1.12);
+    filter: drop-shadow(0 0 8px rgba(245, 158, 11, 0.72));
+  }
+}
+
+@keyframes primaryGlow {
+  0%,
+  100% {
+    box-shadow: 0 6px 20px rgba(79, 70, 229, 0.34), var(--glass-highlight);
+  }
+  50% {
+    box-shadow: 0 8px 28px rgba(79, 70, 229, 0.52), 0 0 0 3px rgba(20, 184, 166, 0.22);
+  }
+}
+
+/* Aurora ambient loops */
+.aurora-1 {
+  animation: auroraDrift1 32s ease-in-out infinite alternate;
+}
+
+.aurora-2 {
+  animation: auroraDrift2 38s ease-in-out infinite alternate;
+}
+
+.aurora-3 {
+  animation: auroraDrift3 28s ease-in-out infinite alternate;
+}
+
+.aurora-4 {
+  animation: auroraDrift4 35s ease-in-out infinite alternate;
+}
+
+/* Staggered entrance */
+.stagger-ready {
+  animation: riseIn 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 55ms);
+}
+
+/* Slide-in notices / errors */
+.notice:not(.hidden),
+#error-box:not(.hidden),
+#cmp-result:not(.hidden) {
+  animation: slideInPanel 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Brand monogram float & hover sparkle */
+.brand-logo-wrap {
+  animation: logoFloat 4.5s ease-in-out infinite;
+}
+
+.brand:hover .brand-sparkle {
+  animation: sparklePop 0.75s ease forwards;
+}
+
+/* Button shimmer sweep + primary ready glow */
+.btn {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 55%;
+  height: 100%;
+  background: linear-gradient(
+    110deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.26) 50%,
+    transparent 100%
+  );
+  transform: translate3d(-160%, 0, 0);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.btn:hover:not(:disabled)::after {
+  transform: translate3d(240%, 0, 0);
+  transition: transform 0.55s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn-primary:not(:disabled) {
+  animation: primaryGlow 3.2s ease-in-out infinite;
+}
+
+/* Dropzone breathing & bob */
+.dropzone {
+  animation: dropzoneBreathe 4.2s ease-in-out infinite;
+}
+
+.dropzone:hover .dropzone-icon,
+.dropzone.drag-over .dropzone-icon {
+  animation: dropIconBob 1.3s ease-in-out infinite;
+}
+
+/* Progress flowing shimmer & stage fade */
+.progress-fill {
+  position: relative;
+  overflow: hidden;
+}
+
+.progress-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  animation: progressFlow 1.4s linear infinite;
+}
+
+.stage-fade {
+  animation: riseIn 0.22s ease both;
+}
+
+/* Histogram bars grow upward with stagger */
+.hist-bar {
+  transform-box: fill-box;
+  transform-origin: bottom center;
+  animation: barGrowY 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--i, 0) * 18ms);
+}
+
+/* Huffman tree edge draw & node pulse */
+.tree-edge {
+  stroke-dasharray: 420;
+  stroke-dashoffset: 0;
+  animation: edgeDraw 0.42s ease-out both;
+}
+
+.tree-highlight {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nodePulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aurora-1,
+  .aurora-2,
+  .aurora-3,
+  .aurora-4,
+  .brand-logo-wrap,
+  .dropzone,
+  .dropzone-icon,
+  .btn-primary:not(:disabled),
+  .progress-fill::after,
+  .tree-highlight {
+    animation: none !important;
+  }
+
+  .btn::after {
+    display: none;
+  }
+
+  .stagger-ready,
+  .hist-bar,
+  .tree-edge {
+    animation: none !important;
+  }
+}

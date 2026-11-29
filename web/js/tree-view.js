@@ -197,9 +197,19 @@ export function renderHuffmanTree(containerEl, rawTree, options = {}) {
     g.addEventListener("mouseleave", clearHighlight);
     g.addEventListener("blur", clearHighlight);
 
-    nodeEls.push({ circle, id: item.node.id });
+    nodeEls.push({ circle, id: item.node.id, symbol: item.node.symbol, isLeaf: item.isLeaf, highlightPath });
     svg.appendChild(g);
   }
+
+  svg.__highlightSymbol = (byteVal, active) => {
+    for (const ee of edgeEls) ee.line.classList.remove("tree-edge-active");
+    for (const ne of nodeEls) ne.circle.classList.remove("tree-path-active");
+    if (!active) return;
+    const target = nodeEls.find((ne) => ne.isLeaf && ne.symbol === byteVal);
+    if (target) {
+      target.highlightPath();
+    }
+  };
 
   containerEl.appendChild(svg);
   return svg;

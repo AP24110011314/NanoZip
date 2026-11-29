@@ -1,7 +1,6 @@
 const STORAGE_KEY = "nanozip-theme";
 
-function applyTheme(theme) {
-  document.documentElement.setAttribute("data-theme", theme);
+function syncToggleButton(theme) {
   const btn = document.getElementById("theme-toggle");
   if (btn) {
     btn.textContent = theme === "dark" ? "Light mode" : "Dark mode";
@@ -9,20 +8,37 @@ function applyTheme(theme) {
   }
 }
 
+function enableTransitionsAfterPaint() {
+  const release = () => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        document.documentElement.classList.remove("no-transitions");
+      });
+    });
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", release, { once: true });
+  } else {
+    release();
+  }
+}
+
 export function initTheme() {
-  const saved = localStorage.getItem(STORAGE_KEY);
-  const prefersDark =
-    window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const initial = saved || (prefersDark ? "dark" : "light");
-  applyTheme(initial);
+  const root = document.documentElement;
+  const current = root.dataset.theme === "dark" ? "dark" : "light";
+  syncToggleButton(current);
+  enableTransitionsAfterPaint();
 
   const btn = document.getElementById("theme-toggle");
   if (btn) {
     btn.addEventListener("click", () => {
-      const next =
-        document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      localStorage.setItem(STORAGE_KEY, next);
-      applyTheme(next);
+      const next = root.dataset.theme === "dark" ? "light" : "dark";
+      root.dataset.theme = next;
+      root.style.colorScheme = next;
+      try {
+        localStorage.setItem(STORAGE_KEY, next);
+      } catch {}
+      syncToggleButton(next);
     });
   }
 }

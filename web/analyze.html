@@ -3,16 +3,34 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#eef2ff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)">
+  <script src="/js/theme-init.js"></script>
   <title>NanoZip — Huffman Lab</title>
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/glass.css">
+  <link rel="stylesheet" href="/css/motion.css">
   <link rel="stylesheet" href="/css/components.css">
   <link rel="stylesheet" href="/css/pages.css">
 </head>
 <body>
+  <div class="aurora-bg" aria-hidden="true">
+    <span class="aurora-blob aurora-1"></span>
+    <span class="aurora-blob aurora-2"></span>
+    <span class="aurora-blob aurora-3"></span>
+    <span class="aurora-blob aurora-4"></span>
+  </div>
   <header class="site-header">
     <div class="header-inner">
-      <a class="brand" href="/"><img src="/assets/logo.svg" alt="" width="32" height="32"><span>NanoZip</span></a>
+      <a class="brand" href="/">
+        <span class="brand-logo-wrap">
+          <img src="/assets/logo.svg" alt="" width="32" height="32">
+          <span class="brand-sparkle" aria-hidden="true"></span>
+        </span>
+        <span>NanoZip</span>
+      </a>
       <nav class="nav-links" aria-label="Main navigation">
         <a class="nav-link" href="/">Compress</a>
         <a class="nav-link active" href="/analyze">Huffman Lab</a>

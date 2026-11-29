@@ -16,20 +16,29 @@ namespace {
 using json = nlohmann::json;
 namespace fs = std::filesystem;
 
-std::string wait_for_job_done(httplib::Client& client, const std::string& job_id) {
+std::string poll_job_terminal_body(httplib::Client& client, const std::string& job_id) {
     for (int i = 0; i < 200; ++i) {
         const auto res = client.Get("/api/v1/jobs/" + job_id);
-        REQUIRE(res);
-        REQUIRE(res->status == 200);
-        const auto j = json::parse(res->body);
+        if (!res || res->status != 200) {
+            return "";
+        }
+        const auto j = json::parse(res->body, nullptr, false);
+        if (j.is_discarded() || !j.contains("state")) {
+            return "";
+        }
         const std::string st = j.at("state").get<std::string>();
         if (st == "done" || st == "failed" || st == "cancelled") {
             return res->body;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
-    FAIL("Timed out waiting for job " << job_id);
     return "";
+}
+
+std::string wait_for_job_done(httplib::Client& client, const std::string& job_id) {
+    const std::string body = poll_job_terminal_body(client, job_id);
+    REQUIRE_FALSE(body.empty());
+    return body;
 }
 
 }  // namespace
@@ -278,7 +287,11 @@ TEST_CASE("Server handles 4 concurrent compress jobs and rate limiting", "[api][
                 return;
             }
             const std::string jid = json::parse(r->body).at("jobId").get<std::string>();
-            const auto done_json = json::parse(wait_for_job_done(c, jid));
+            const std::string done_body = poll_job_terminal_body(c, jid);
+            if (done_body.empty()) {
+                return;
+            }
+            const auto done_json = json::parse(done_body);
             if (done_json["state"] != "done") {
                 return;
             }

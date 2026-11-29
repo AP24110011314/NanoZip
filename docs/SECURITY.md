@@ -57,11 +57,11 @@ Static file serving must resolve paths and refuse anything outside `web/`.
 
 ## 6. Pre-release checklist
 
-- [ ] Fuzzing run completed with no findings.
-- [ ] Archive traversal tests pass.
-- [ ] Bomb test: crafted file declaring 1 TB is rejected instantly.
-- [ ] CSP active and no inline scripts in `web/`.
-- [ ] Server binds to loopback by default.
-- [ ] Reserved ports 5000/7000 rejected.
-- [ ] No sensitive data in logs.
-- [ ] Dependencies pinned and licenses recorded.
+- [x] Fuzzing run completed with no findings (`tests/fuzz/test_container_fuzz.cpp`, ASan/UBSan).
+- [x] Archive traversal tests pass (`tests/unit/test_archive.cpp`).
+- [x] Bomb test: crafted file declaring fake huge `orig_size` is rejected immediately via `SIZE_LIMIT`.
+- [x] CSP active and no inline scripts in `web/`.
+- [x] Server binds to loopback (`127.0.0.1`) by default.
+- [x] Reserved ports 5000/7000 rejected (`PORT_RESERVED`).
+- [x] No sensitive data in logs (`sodium_memzero` via `secure_zero`).
+- [x] Dependencies pinned and documented in `third_party/` (`cpp-httplib`, `nlohmann/json`, `Catch2`) + `libsodium`.

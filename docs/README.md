@@ -6,7 +6,7 @@ NanoZip compresses any file (not just text) into a compact `.nzip` container and
 
 ## Status
 
-Phase 7 (Advanced: encryption, LZ77+Huffman, auto mode, adaptive CLI demo) complete; next: Phase 8 (Polish and delivery). See `docs/IMPLEMENTATION_PLAN.md` and `docs/DECISIONS.md`.
+All implementation phases (Phases 0–8) are complete. Release (`-O3` + LTO) and ASan/UBSan test suites, `scripts/demo.sh`, CI workflow (`.github/workflows/ci.yml`), and full corpus benchmarks (`bench/results.md`) are passing. See `docs/IMPLEMENTATION_PLAN.md`, `docs/REPORT_GUIDE.md`, and `docs/DECISIONS.md`.
 
 ## Key facts
 

@@ -112,7 +112,7 @@ data: {"state":"done"}
 Stages: `analyzing`, `building-tree`, `encoding`, `writing`, `verifying`.
 
 ### POST `/verify`
-Form: `file`. Response: `{ "valid": true, "originalSize": 1000, "blocks": 1, "crc": "a1b2c3d4" }` or an error object with code 2003/2004/2005.
+Form: `file`, optional `password` (for encrypted `.nzip` files). Response: `{ "valid": true, "originalSize": 1000, "compressedSize": 600, "blocks": 1, "crc": "a1b2c3d4", "sha256": "…" }` or an error object with code 2003/2004/2005/3002 (`BAD_PASSWORD`).
 
 ### GET `/history`
 Query: `limit` (default 50), `offset`.

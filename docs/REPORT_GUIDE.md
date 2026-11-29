@@ -39,12 +39,14 @@
 
 ## 3. Results to include
 
-- Table: file type, original, NanoZip, gzip, percent saved, ratio.
-- Chart: compress/decompress throughput.
+- Table: file type, original, NanoZip, gzip, percent saved, ratio (see `bench/results.md`).
+- Chart: compress/decompress throughput (`bench/results.md`).
 - Screenshot set: home result card, Huffman Lab tree, history, benchmark.
 - Worked example with `AAAAABBBBCCCDDE`: frequencies, tree, canonical codes, 33 bits vs 120 bits, and the note that the container makes such a tiny file grow.
 
 ## 4. Live demo script (about 8 minutes)
+
+Automated CLI companion: run `./scripts/demo.sh` (or `make demo`). Interactive web demo steps:
 
 1. Start the server: `./build/nanozip serve`, open `http://localhost:8080` (port 8080, not 5000).
 2. Drop `english.txt`; show progress, stats tiles, download the `.nzip`.

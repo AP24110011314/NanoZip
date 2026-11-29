@@ -1,0 +1,48 @@
+name: NanoZip CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ macos-latest, ubuntu-24.04 ]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja libsodium pkg-config
+
+      - name: Install dependencies (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake ninja-build libsodium-dev pkg-config zip unzip bzip2 xz-utils
+
+      - name: Configure and build Release (-Wall -Wextra -Wpedantic -Werror + LTO)
+        run: |
+          cmake --preset default -DNANOZIP_WERROR=ON
+          cmake --build build -j4
+
+      - name: Run Release test suite
+        run: ./build/nanozip_tests
+
+      - name: Run end-to-end demo script
+        run: ./scripts/demo.sh
+
+      - name: Configure and build ASan/UBSan
+        run: |
+          cmake --preset asan -DNANOZIP_WERROR=ON
+          cmake --build build-asan -j4
+
+      - name: Run ASan/UBSan test suite
+        run: ./build-asan/nanozip_tests

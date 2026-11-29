@@ -1,6 +1,7 @@
 #include "cli/menu.hpp"
 
 #include "nanozip/analyzer.hpp"
+#include "nanozip/archive.hpp"
 #include "nanozip/canonical.hpp"
 #include "nanozip/container.hpp"
 #include "nanozip/huffman.hpp"
@@ -146,7 +147,8 @@ void print_stats(std::ostream& out, const Stats& stats, bool is_decompress) {
 }
 
 int cmd_compress(const std::string& input_path, const std::string& output_path,
-                 const std::string& algo_str, uint32_t block_kb, uint32_t threads, bool metadata) {
+                 const std::string& algo_str, uint32_t block_kb, uint32_t threads, bool rle,
+                 bool metadata) {
     CompressOptions opts;
     if (algo_str == "huffman" || algo_str.empty()) {
         opts.algo = Algo::Huffman;
@@ -170,6 +172,36 @@ int cmd_compress(const std::string& input_path, const std::string& output_path,
     }
     opts.block_size = block_kb * 1024U;
     opts.threads = threads;
+    opts.rle = rle;
+
+    std::error_code ec;
+    if (input_path != "-" && fs::is_directory(input_path, ec)) {
+        std::string out_nzar = output_path;
+        if (out_nzar.empty()) {
+            fs::path p(input_path);
+            if (p.filename().empty()) {
+                p = p.parent_path();
+            }
+            out_nzar = (p.empty() ? "archive" : p.string()) + ".nzar";
+        }
+        auto a_res = Archive::create_from_directory(input_path, out_nzar, opts);
+        if (!a_res.ok()) {
+            print_error(std::cerr, a_res.error());
+            return exit_code_for(a_res.error().code);
+        }
+        const ArchiveStats& as = a_res.value();
+        std::cout << "Archived -> " << out_nzar << "\n\n"
+                  << "Entries         : " << as.entry_count << " (" << as.file_count << " files, "
+                  << as.dir_count << " dirs)\n"
+                  << "Original total  : " << as.total_original_size << " B ("
+                  << Stats::format_bytes(as.total_original_size) << ")\n"
+                  << "Archive size    : " << as.archive_size << " B ("
+                  << Stats::format_bytes(as.archive_size) << ")\n"
+                  << "Duration        : " << std::fixed << std::setprecision(2) << as.duration_ms
+                  << " ms\n";
+        return 0;
+    }
+
     opts.include_metadata = metadata && (input_path != "-");
     if (opts.include_metadata) {
         opts.filename = fs::path(input_path).filename().string();
@@ -186,6 +218,58 @@ int cmd_compress(const std::string& input_path, const std::string& output_path,
         std::cout << "Compressed -> " << out << "\n\n";
         print_stats(std::cout, res.value(), false);
     }
+    return 0;
+}
+
+int cmd_list(const std::string& nzar_path) {
+    auto res = Archive::list(nzar_path);
+    if (!res.ok()) {
+        print_error(std::cerr, res.error());
+        return exit_code_for(res.error().code);
+    }
+    const auto& entries = res.value();
+    std::cout << "Archive: " << nzar_path << " (" << entries.size() << " entries)\n\n";
+    std::cout << std::left << std::setw(6) << "Kind" << std::right << std::setw(12) << "Orig (B)"
+              << std::setw(12) << "Comp (B)"
+              << "  Path\n";
+    std::cout << std::string(60, '-') << '\n';
+    for (const auto& e : entries) {
+        std::cout << std::left << std::setw(6)
+                  << (e.kind == EntryKind::Directory ? "dir" : "file") << std::right
+                  << std::setw(12) << e.size << std::setw(12) << e.comp_size << "  " << e.path
+                  << '\n';
+    }
+    return 0;
+}
+
+int cmd_extract(const std::string& nzar_path, const std::string& dest_dir,
+                const std::string& only_path, const std::string& conflict_policy) {
+    ArchiveExtractOptions opts;
+    if (conflict_policy == "skip") {
+        opts.on_conflict = CollisionPolicy::Skip;
+    } else if (conflict_policy == "rename") {
+        opts.on_conflict = CollisionPolicy::Rename;
+    } else {
+        opts.on_conflict = CollisionPolicy::Overwrite;
+    }
+    if (!only_path.empty()) {
+        opts.only_paths.push_back(only_path);
+    }
+
+    const std::string target = dest_dir.empty() ? "." : dest_dir;
+    auto res = Archive::extract(nzar_path, target, opts);
+    if (!res.ok()) {
+        print_error(std::cerr, res.error());
+        return exit_code_for(res.error().code);
+    }
+    const ArchiveStats& as = res.value();
+    std::cout << "Extracted -> " << target << "\n\n"
+              << "Entries         : " << as.entry_count << " (" << as.file_count << " files, "
+              << as.dir_count << " dirs)\n"
+              << "Restored total  : " << as.total_original_size << " B ("
+              << Stats::format_bytes(as.total_original_size) << ")\n"
+              << "Duration        : " << std::fixed << std::setprecision(2) << as.duration_ms
+              << " ms\n";
     return 0;
 }
 
@@ -393,7 +477,7 @@ int run_interactive_menu() {
             const std::string out_path =
                 prompt_line("Output .nzip path (blank for " + default_compress_output(in_path) +
                             "): ");
-            (void)cmd_compress(in_path, out_path, "huffman", 1024, 0, false);
+            (void)cmd_compress(in_path, out_path, "huffman", 1024, 0, false, true);
         } else if (choice == "2") {
             const std::string in_path = prompt_line("Input .nzip path: ");
             if (in_path.empty()) {

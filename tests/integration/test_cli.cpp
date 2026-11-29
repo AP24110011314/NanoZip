@@ -155,5 +155,33 @@ TEST_CASE("CLI compress, verify, stats, decompress, codes, and tree end-to-end",
     ss_pipe << f_pipe.rdbuf();
     REQUIRE(ss_pipe.str() == ss_orig.str());
 
+    // Phase 6: directory -> .nzar -> list -> extract -> verify identical
+    const fs::path arc_src = dir / "arc_src";
+    const fs::path arc_out = dir / "arc.nzar";
+    const fs::path arc_dest = dir / "arc_dest";
+    fs::create_directories(arc_src / "nested");
+    {
+        std::ofstream f1(arc_src / "a.txt", std::ios::binary);
+        f1 << "Alpha file content\n";
+        std::ofstream f2(arc_src / "nested" / "b.txt", std::ios::binary);
+        f2 << std::string(500, 'R');
+    }
+    const auto ac_res = run_cli("compress " + shell_quote(arc_src.string()) + " -o " +
+                                shell_quote(arc_out.string()) + " --rle");
+    REQUIRE(ac_res.exit_code == 0);
+    REQUIRE(ac_res.stdout_str.find("Archived ->") != std::string::npos);
+
+    const auto al_res = run_cli("list " + shell_quote(arc_out.string()));
+    REQUIRE(al_res.exit_code == 0);
+    REQUIRE(al_res.stdout_str.find("nested/b.txt") != std::string::npos);
+
+    const auto ax_res = run_cli("extract " + shell_quote(arc_out.string()) + " -o " +
+                                shell_quote(arc_dest.string()));
+    REQUIRE(ax_res.exit_code == 0);
+    std::ifstream fx(arc_dest / "nested" / "b.txt", std::ios::binary);
+    std::ostringstream ss_fx;
+    ss_fx << fx.rdbuf();
+    REQUIRE(ss_fx.str() == std::string(500, 'R'));
+
     fs::remove_all(dir);
 }

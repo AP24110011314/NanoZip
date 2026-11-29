@@ -5,6 +5,7 @@
 #include "nanozip/canonical.hpp"
 #include "nanozip/crc32.hpp"
 #include "nanozip/huffman.hpp"
+#include "nanozip/rle.hpp"
 #include "nanozip/thread_pool.hpp"
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <iostream>
 #include <limits>
 #include <sstream>
+#include <sys/stat.h>
 #include <thread>
 
 namespace nanozip {
@@ -109,6 +111,7 @@ std::vector<uint8_t> serialize_header_with_crc(const NzipHeader& h) {
 
 struct EncodedBlockOut {
     BlockType type = BlockType::Stored;
+    uint32_t orig_len = 0;
     uint32_t raw_len = 0;
     std::vector<uint8_t> serialized;  // 9-byte block header + payload
     std::array<uint64_t, 256> counts{};
@@ -127,21 +130,32 @@ void build_serialized_block(EncodedBlockOut& out, BlockType type, uint32_t raw_l
     out.serialized.insert(out.serialized.end(), payload.begin(), payload.end());
 }
 
-EncodedBlockOut encode_block(const uint8_t* data, std::size_t len, Algo algo,
+EncodedBlockOut encode_block(const uint8_t* orig_data, std::size_t orig_len, Algo algo, bool use_rle,
                              bool compute_counts_and_crc) {
     EncodedBlockOut out;
-    if (len == 0) {
+    if (orig_len == 0) {
         return out;
     }
 
-    const uint32_t raw_len = static_cast<uint32_t>(len);
+    out.orig_len = static_cast<uint32_t>(orig_len);
     if (compute_counts_and_crc) {
-        out.block_crc = Crc32::compute(data, len);
+        out.block_crc = Crc32::compute(orig_data, orig_len);
     }
+
+    std::vector<uint8_t> rle_buf;
+    const uint8_t* data = orig_data;
+    std::size_t len = orig_len;
+    if (use_rle) {
+        rle_buf = RleCodec::encode(orig_data, orig_len);
+        data = rle_buf.data();
+        len = rle_buf.size();
+    }
+
+    const uint32_t raw_len = static_cast<uint32_t>(len);
 
     if (algo == Algo::Stored) {
         if (compute_counts_and_crc) {
-            out.counts = Analyzer::analyze(data, len).counts;
+            out.counts = Analyzer::analyze(orig_data, orig_len).counts;
         }
         out.serialized.reserve(Container::kBlockHeaderBytes + len);
         out.serialized.push_back(static_cast<uint8_t>(BlockType::Stored));
@@ -156,7 +170,7 @@ EncodedBlockOut encode_block(const uint8_t* data, std::size_t len, Algo algo,
 
     const Frequencies freq = Analyzer::analyze(data, len);
     if (compute_counts_and_crc) {
-        out.counts = freq.counts;
+        out.counts = Analyzer::analyze(orig_data, orig_len).counts;
     }
 
     // Single distinct symbol (>1 byte) uses SingleSymbol block (1 byte payload).
@@ -412,10 +426,6 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, bool has_known_si
         return Result<NzipHeader>::failure(ErrorCode::UnsupportedType,
                                            "Encrypted .nzip files require Phase 7 support");
     }
-    if ((h.flags & kFlagRle) != 0) {
-        return Result<NzipHeader>::failure(ErrorCode::UnsupportedType,
-                                           "RLE pre-pass is not supported in this version");
-    }
     if (h.algo > static_cast<uint8_t>(Algo::Adaptive)) {
         return Result<NzipHeader>::failure(ErrorCode::HeaderCorrupt, "Unknown algorithm id");
     }
@@ -448,9 +458,16 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, bool has_known_si
                                                "Declared block size exceeds safety limit");
         }
         const uint64_t expected_blocks = ((h.orig_size - 1ULL) / h.block_size) + 1ULL;
-        if (h.block_count != expected_blocks) {
-            return Result<NzipHeader>::failure(
-                ErrorCode::HeaderCorrupt, "Block count inconsistent with original and block sizes");
+        if ((h.flags & kFlagRle) == 0) {
+            if (h.block_count != expected_blocks) {
+                return Result<NzipHeader>::failure(
+                    ErrorCode::HeaderCorrupt, "Block count inconsistent with original and block sizes");
+            }
+        } else {
+            if (h.block_count == 0 || h.block_count > expected_blocks + 1ULL) {
+                return Result<NzipHeader>::failure(
+                    ErrorCode::HeaderCorrupt, "RLE block count inconsistent with original size");
+            }
         }
         if (has_known_size) {
             const uint64_t consumed = header_bytes.size() + Container::kHeaderCrcBytes;
@@ -473,16 +490,30 @@ struct DecodedBlockOut {
 };
 
 Result<DecodedBlockOut> decode_block_payload(uint8_t block_type, uint32_t raw_len,
-                                             const std::vector<uint8_t>& payload) {
+                                             const std::vector<uint8_t>& payload, bool use_rle,
+                                             uint64_t max_rle_out) {
+    auto finalize_block = [use_rle, max_rle_out](std::vector<uint8_t>&& raw_bytes)
+        -> Result<DecodedBlockOut> {
+        DecodedBlockOut out;
+        if (use_rle) {
+            auto rle_res = RleCodec::decode(raw_bytes, max_rle_out);
+            if (!rle_res.ok()) {
+                return Result<DecodedBlockOut>::failure(rle_res.error());
+            }
+            out.data = std::move(rle_res.value());
+        } else {
+            out.data = std::move(raw_bytes);
+        }
+        out.crc = Crc32::compute(out.data);
+        return Result<DecodedBlockOut>::success(std::move(out));
+    };
+
     if (block_type == static_cast<uint8_t>(BlockType::Stored)) {
         if (payload.size() != raw_len) {
             return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
                                                     "Stored block length mismatch");
         }
-        DecodedBlockOut out;
-        out.data = payload;
-        out.crc = Crc32::compute(out.data);
-        return Result<DecodedBlockOut>::success(std::move(out));
+        return finalize_block(std::vector<uint8_t>(payload));
     }
 
     if (block_type == static_cast<uint8_t>(BlockType::SingleSymbol)) {
@@ -490,10 +521,7 @@ Result<DecodedBlockOut> decode_block_payload(uint8_t block_type, uint32_t raw_le
             return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt,
                                                     "Invalid single-symbol block");
         }
-        DecodedBlockOut out;
-        out.data.assign(raw_len, payload[0]);
-        out.crc = Crc32::compute(out.data);
-        return Result<DecodedBlockOut>::success(std::move(out));
+        return finalize_block(std::vector<uint8_t>(raw_len, payload[0]));
     }
 
     if (block_type == static_cast<uint8_t>(BlockType::Huffman)) {
@@ -576,10 +604,7 @@ Result<DecodedBlockOut> decode_block_payload(uint8_t block_type, uint32_t raw_le
             return Result<DecodedBlockOut>::failure(decoded.error());
         }
 
-        DecodedBlockOut out;
-        out.data = std::move(decoded.value());
-        out.crc = Crc32::compute(out.data);
-        return Result<DecodedBlockOut>::success(std::move(out));
+        return finalize_block(std::move(decoded.value()));
     }
 
     if (block_type == static_cast<uint8_t>(BlockType::Lz77h)) {
@@ -669,8 +694,13 @@ Result<Stats> decode_stream(std::istream& in, bool has_known_size, uint64_t file
         const uint32_t raw_len = get_u32_le(bh + 1);
         const uint32_t payload_len = get_u32_le(bh + 5);
 
-        if (raw_len == 0 || raw_len > h.block_size || raw_len > options.max_block_bytes ||
-            raw_len > h.orig_size - total_scheduled) {
+        const bool use_rle = (h.flags & kFlagRle) != 0;
+        const uint64_t rle_raw_limit =
+            static_cast<uint64_t>(h.block_size) + (static_cast<uint64_t>(h.block_size) / 128ULL) + 16ULL;
+
+        if (raw_len == 0 || raw_len > options.max_block_bytes ||
+            (!use_rle && (raw_len > h.block_size || raw_len > h.orig_size - total_scheduled)) ||
+            (use_rle && raw_len > rle_raw_limit)) {
             while (!in_flight.empty()) {
                 in_flight.front().wait();
                 in_flight.pop_front();
@@ -711,9 +741,10 @@ Result<Stats> decode_stream(std::istream& in, bool has_known_size, uint64_t file
         compressed_bytes_read += Container::kBlockHeaderBytes + payload_len;
 
         if (pool) {
+            const uint64_t max_rle_out = h.block_size;
             in_flight.push_back(pool->submit(
-                [btype, raw_len, p = std::move(payload_buf)]() mutable {
-                    return decode_block_payload(btype, raw_len, p);
+                [btype, raw_len, use_rle, max_rle_out, p = std::move(payload_buf)]() mutable {
+                    return decode_block_payload(btype, raw_len, p, use_rle, max_rle_out);
                 }));
             if (in_flight.size() >= max_in_flight) {
                 auto c_res = consume_one();
@@ -726,7 +757,8 @@ Result<Stats> decode_stream(std::istream& in, bool has_known_size, uint64_t file
                 }
             }
         } else {
-            auto blk_res = decode_block_payload(btype, raw_len, payload_buf);
+            auto blk_res =
+                decode_block_payload(btype, raw_len, payload_buf, use_rle, h.block_size);
             if (!blk_res.ok()) {
                 return Result<Stats>::failure(blk_res.error());
             }
@@ -822,6 +854,9 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
     NzipHeader header;
     header.version = kFormatVersion;
     header.algo = static_cast<uint8_t>(options.algo);
+    if (options.rle) {
+        header.flags |= kFlagRle;
+    }
     header.block_size = block_size;
     if (options.include_metadata) {
         header.flags |= kFlagMetadata;
@@ -870,7 +905,7 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
             all_stored = false;
         }
         total_coded_bits += blk.weighted_bits;
-        orig_crc = crc32_combine(orig_crc, blk.block_crc, blk.raw_len);
+        orig_crc = crc32_combine(orig_crc, blk.block_crc, blk.orig_len);
         for (std::size_t s = 0; s < 256; ++s) {
             total_counts[s] += blk.counts[s];
         }
@@ -896,9 +931,13 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
             return Result<Stats>::failure(ErrorCode::Cancelled, "Operation cancelled");
         }
 
-        std::vector<uint8_t> block_buf(block_size);
-        in.read(reinterpret_cast<char*>(block_buf.data()),
-                static_cast<std::streamsize>(block_size));
+        const std::size_t read_cap =
+            (has_known_input_size && known_input_size > total_orig)
+                ? static_cast<std::size_t>(
+                      std::min<uint64_t>(block_size, known_input_size - total_orig))
+                : static_cast<std::size_t>(block_size);
+        std::vector<uint8_t> block_buf(read_cap);
+        in.read(reinterpret_cast<char*>(block_buf.data()), static_cast<std::streamsize>(read_cap));
         const std::streamsize got = in.gcount();
         if (got <= 0) {
             break;
@@ -910,8 +949,9 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
 
         if (pool) {
             const Algo algo = options.algo;
-            in_flight.push_back(pool->submit([buf = std::move(block_buf), algo]() {
-                return encode_block(buf.data(), buf.size(), algo, true);
+            const bool use_rle = options.rle;
+            in_flight.push_back(pool->submit([buf = std::move(block_buf), algo, use_rle]() {
+                return encode_block(buf.data(), buf.size(), algo, use_rle, true);
             }));
 
             if (in_flight.size() >= max_in_flight) {
@@ -929,7 +969,8 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
                 }
             }
         } else {
-            const EncodedBlockOut blk = encode_block(block_buf.data(), ugot, options.algo, true);
+            const EncodedBlockOut blk =
+                encode_block(block_buf.data(), ugot, options.algo, options.rle, true);
             auto w_res = write_completed_block(blk);
             if (!w_res.ok()) {
                 out.close();
@@ -1093,8 +1134,16 @@ Result<Stats> Container::compress_file(const std::string& input_path,
     }
 
     CompressOptions effective = options;
-    if (effective.include_metadata && effective.filename.empty() && !from_stdin) {
-        effective.filename = input_path;
+    if (effective.include_metadata && !from_stdin) {
+        if (effective.filename.empty()) {
+            effective.filename = input_path;
+        }
+        if (effective.mtime == 0) {
+            struct stat st{};
+            if (::lstat(input_path.c_str(), &st) == 0 && st.st_mtime >= 0) {
+                effective.mtime = static_cast<int64_t>(st.st_mtime);
+            }
+        }
     }
 
     const fs::path staging_path =
@@ -1295,6 +1344,9 @@ Result<std::vector<uint8_t>> Container::compress_bytes(const std::vector<uint8_t
     NzipHeader header;
     header.version = kFormatVersion;
     header.algo = static_cast<uint8_t>(options.algo);
+    if (options.rle) {
+        header.flags |= kFlagRle;
+    }
     header.orig_size = raw.size();
     header.block_size = block_size;
     header.orig_crc32 = Crc32::compute(raw);
@@ -1321,8 +1373,10 @@ Result<std::vector<uint8_t>> Container::compress_bytes(const std::vector<uint8_t
             const std::size_t chunk = std::min<std::size_t>(block_size, raw.size() - off);
             const uint8_t* ptr = raw.data() + off;
             const Algo algo = options.algo;
-            futs.push_back(
-                pool.submit([ptr, chunk, algo]() { return encode_block(ptr, chunk, algo, false); }));
+            const bool use_rle = options.rle;
+            futs.push_back(pool.submit([ptr, chunk, algo, use_rle]() {
+                return encode_block(ptr, chunk, algo, use_rle, false);
+            }));
         }
         for (uint32_t b = 0; b < block_count; ++b) {
             encoded_blocks[b] = futs[b].get();
@@ -1331,7 +1385,8 @@ Result<std::vector<uint8_t>> Container::compress_bytes(const std::vector<uint8_t
         for (uint32_t b = 0; b < block_count; ++b) {
             const std::size_t off = static_cast<std::size_t>(b) * block_size;
             const std::size_t chunk = std::min<std::size_t>(block_size, raw.size() - off);
-            encoded_blocks[b] = encode_block(raw.data() + off, chunk, options.algo, false);
+            encoded_blocks[b] =
+                encode_block(raw.data() + off, chunk, options.algo, options.rle, false);
         }
     }
 

@@ -2,6 +2,7 @@
 
 #include "json.hpp"
 #include "nanozip/analyzer.hpp"
+#include "nanozip/archive.hpp"
 #include "nanozip/canonical.hpp"
 #include "nanozip/container.hpp"
 #include "nanozip/huffman.hpp"
@@ -843,11 +844,7 @@ void HttpServer::setup_routes() {
             return;
         }
 
-        if (parse_bool_field(get_str("rle", "false"))) {
-            send_error_json(res, 422, ErrorCode::UnsupportedType,
-                            "RLE pre-pass arrives in Phase 6");
-            return;
-        }
+        copts.rle = parse_bool_field(get_str("rle", "false"));
         if (!get_str("password", "").empty()) {
             send_error_json(res, 422, ErrorCode::UnsupportedType,
                             "Password encryption arrives in Phase 7");
@@ -974,6 +971,205 @@ void HttpServer::setup_routes() {
                       json{{"jobId", job_id},
                            {"state", "queued"},
                            {"events", "/api/v1/jobs/" + job_id + "/events"}});
+        });
+
+    // POST /api/v1/archive
+    server_->Post("/api/v1/archive", [this](const httplib::Request& req, httplib::Response& res) {
+        apply_security_headers(res, true);
+        if (!check_same_origin(req, res) || !check_rate_limit(req, res)) {
+            return;
+        }
+        jobs_->cleanup_expired();
+        if (jobs_->active_job_count() >= config_.max_concurrent_jobs) {
+            send_error_json(res, 429, ErrorCode::UploadTooLarge, "Maximum concurrent jobs reached");
+            return;
+        }
+
+        const auto files = req.get_file_values("file");
+        if (files.empty()) {
+            send_error_json(res, 400, ErrorCode::EmptyInput, "Missing 'file' uploads");
+            return;
+        }
+
+        uint64_t total_bytes = 0;
+        for (const auto& f : files) {
+            total_bytes += f.content.size();
+        }
+        if (total_bytes > config_.max_upload_bytes()) {
+            send_error_json(res, 413, ErrorCode::UploadTooLarge,
+                            "Combined upload exceeds maximum limit");
+            return;
+        }
+
+        auto dir_res = jobs_->allocate_job_dir();
+        if (!dir_res.ok()) {
+            send_error_json(res, 500, dir_res.error().code, dir_res.error().message);
+            return;
+        }
+        const std::string job_id = dir_res.value().first;
+        const fs::path job_dir = dir_res.value().second;
+
+        std::vector<ArchiveInput> inputs;
+        inputs.reserve(files.size());
+        for (std::size_t i = 0; i < files.size(); ++i) {
+            const fs::path staged = job_dir / ("upload_" + std::to_string(i) + ".bin");
+            std::ofstream out(staged, std::ios::binary | std::ios::trunc);
+            if (!out.is_open()) {
+                std::error_code ec;
+                fs::remove_all(job_dir, ec);
+                send_error_json(res, 500, ErrorCode::WriteError, "Failed staging upload");
+                return;
+            }
+            if (!files[i].content.empty()) {
+                out.write(files[i].content.data(),
+                          static_cast<std::streamsize>(files[i].content.size()));
+            }
+            std::string rel = Archive::normalize_relative_path(files[i].filename);
+            if (!Archive::is_safe_relative_path(rel)) {
+                rel = Container::sanitize_filename(files[i].filename);
+            }
+            if (rel.empty()) {
+                rel = "file_" + std::to_string(i);
+            }
+            inputs.push_back(ArchiveInput{staged.string(), rel});
+        }
+
+        CompressOptions copts;
+        copts.threads = config_.threads;
+        copts.rle = req.has_file("rle")
+                        ? parse_bool_field(req.get_file_value("rle").content)
+                        : (req.has_param("rle") && parse_bool_field(req.get_param_value("rle")));
+
+        const fs::path out_nzar = job_dir / "archive.nzar";
+        jobs_->enqueue_archive(job_id, job_dir, std::move(inputs), out_nzar.string(),
+                               "nanozip-archive.nzar", std::move(copts));
+
+        send_json(res, 202,
+                  json{{"jobId", job_id},
+                       {"state", "queued"},
+                       {"events", "/api/v1/jobs/" + job_id + "/events"}});
+    });
+
+    // POST /api/v1/archive/list
+    server_->Post(
+        "/api/v1/archive/list", [this](const httplib::Request& req, httplib::Response& res) {
+            apply_security_headers(res, true);
+            if (!check_same_origin(req, res) || !check_rate_limit(req, res)) {
+                return;
+            }
+            if (!req.has_file("file")) {
+                send_error_json(res, 400, ErrorCode::EmptyInput, "Missing 'file' upload");
+                return;
+            }
+            const auto f = req.get_file_value("file");
+            if (f.content.size() > config_.max_upload_bytes()) {
+                send_error_json(res, 413, ErrorCode::UploadTooLarge, "Upload exceeds limit");
+                return;
+            }
+
+            auto dir_res = jobs_->allocate_job_dir();
+            if (!dir_res.ok()) {
+                send_error_json(res, 500, dir_res.error().code, dir_res.error().message);
+                return;
+            }
+            const fs::path job_dir = dir_res.value().second;
+            const fs::path tmp_nzar = job_dir / "inspect.nzar";
+            {
+                std::ofstream out(tmp_nzar, std::ios::binary | std::ios::trunc);
+                if (!f.content.empty()) {
+                    out.write(f.content.data(), static_cast<std::streamsize>(f.content.size()));
+                }
+            }
+
+            const auto list_res = Archive::list(tmp_nzar.string());
+            std::error_code ec;
+            fs::remove_all(job_dir, ec);
+            if (!list_res.ok()) {
+                send_error_json(res, http_status_for_error(list_res.error().code),
+                                list_res.error().code, list_res.error().message,
+                                list_res.error().hint);
+                return;
+            }
+
+            json entries_json = json::array();
+            uint64_t total_orig = 0;
+            for (const auto& e : list_res.value()) {
+                total_orig += e.size;
+                entries_json.push_back({{"path", e.path},
+                                        {"kind", e.kind == EntryKind::Directory ? "dir" : "file"},
+                                        {"size", e.size},
+                                        {"compSize", e.comp_size},
+                                        {"mtime", e.mtime}});
+            }
+            send_json(res, 200,
+                      json{{"entryCount", list_res.value().size()},
+                           {"totalOriginalSize", total_orig},
+                           {"archiveSize", f.content.size()},
+                           {"entries", entries_json}});
+        });
+
+    // POST /api/v1/archive/extract
+    server_->Post(
+        "/api/v1/archive/extract", [this](const httplib::Request& req, httplib::Response& res) {
+            apply_security_headers(res, true);
+            if (!check_same_origin(req, res) || !check_rate_limit(req, res)) {
+                return;
+            }
+            if (!req.has_file("file")) {
+                send_error_json(res, 400, ErrorCode::EmptyInput, "Missing 'file' upload");
+                return;
+            }
+            const auto f = req.get_file_value("file");
+            if (f.content.size() > config_.max_upload_bytes()) {
+                send_error_json(res, 413, ErrorCode::UploadTooLarge, "Upload exceeds limit");
+                return;
+            }
+            const std::string entry_path =
+                req.has_file("entry")
+                    ? req.get_file_value("entry").content
+                    : (req.has_param("entry") ? req.get_param_value("entry") : "");
+            if (entry_path.empty()) {
+                send_error_json(res, 400, ErrorCode::EmptyInput,
+                                "Missing 'entry' path to extract");
+                return;
+            }
+
+            auto dir_res = jobs_->allocate_job_dir();
+            if (!dir_res.ok()) {
+                send_error_json(res, 500, dir_res.error().code, dir_res.error().message);
+                return;
+            }
+            const fs::path job_dir = dir_res.value().second;
+            const fs::path tmp_nzar = job_dir / "extract.nzar";
+            {
+                std::ofstream out(tmp_nzar, std::ios::binary | std::ios::trunc);
+                if (!f.content.empty()) {
+                    out.write(f.content.data(), static_cast<std::streamsize>(f.content.size()));
+                }
+            }
+
+            DecompressOptions dopts;
+            dopts.threads = config_.threads;
+            dopts.max_output_bytes =
+                std::max<uint64_t>(config_.max_upload_bytes() * 4ULL, 512ULL * 1024ULL * 1024ULL);
+
+            const auto ex_res = Archive::extract_entry_bytes(tmp_nzar.string(), entry_path, dopts);
+            std::error_code ec;
+            fs::remove_all(job_dir, ec);
+            if (!ex_res.ok()) {
+                send_error_json(res, http_status_for_error(ex_res.error().code),
+                                ex_res.error().code, ex_res.error().message, ex_res.error().hint);
+                return;
+            }
+
+            const std::string dl_name = Container::sanitize_filename(entry_path);
+            const std::string disp = "attachment; filename=\"" + ascii_fallback_name(dl_name) +
+                                     "\"; filename*=UTF-8''" + percent_encode_rfc5987(dl_name);
+            res.set_header("Content-Disposition", disp);
+            res.status = 200;
+            std::string body(reinterpret_cast<const char*>(ex_res.value().data()),
+                             ex_res.value().size());
+            res.set_content(std::move(body), "application/octet-stream");
         });
 
     // POST /api/v1/verify

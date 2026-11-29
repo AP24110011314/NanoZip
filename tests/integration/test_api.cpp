@@ -418,6 +418,51 @@ TEST_CASE("Phase 5 analyze, hexview, history, benchmark, and static UI routes",
     const auto cj = json::parse(corp_res->body);
     REQUIRE(cj["corpora"].size() == 4);
 
+    // Phase 6: multi-file /archive, /archive/list, /archive/extract, and RLE compress
+    httplib::MultipartFormDataItems arc_items = {
+        {"file", "First archive file content\n", "one.txt", "text/plain"},
+        {"file", std::string(400, 'Z'), "two.bin", "application/octet-stream"},
+    };
+    const auto arc_res = client.Post("/api/v1/archive", arc_items);
+    REQUIRE(arc_res);
+    REQUIRE(arc_res->status == 202);
+    const std::string arc_jid = json::parse(arc_res->body).at("jobId").get<std::string>();
+    const auto arc_job = json::parse(wait_for_job_done(client, arc_jid));
+    REQUIRE(arc_job["state"] == "done");
+
+    const auto arc_dl = client.Get(arc_job["download"].get<std::string>());
+    REQUIRE(arc_dl);
+    REQUIRE(arc_dl->status == 200);
+
+    const auto list_res = client.Post(
+        "/api/v1/archive/list",
+        httplib::MultipartFormDataItems{
+            {"file", arc_dl->body, "bundle.nzar", "application/octet-stream"}});
+    REQUIRE(list_res);
+    REQUIRE(list_res->status == 200);
+    const auto lj = json::parse(list_res->body);
+    REQUIRE(lj["entryCount"] == 2);
+
+    const auto ex_res = client.Post(
+        "/api/v1/archive/extract",
+        httplib::MultipartFormDataItems{
+            {"file", arc_dl->body, "bundle.nzar", "application/octet-stream"},
+            {"entry", "two.bin", "", ""}});
+    REQUIRE(ex_res);
+    REQUIRE(ex_res->status == 200);
+    REQUIRE(ex_res->body == std::string(400, 'Z'));
+
+    // RLE compress endpoint
+    const auto rle_res = client.Post(
+        "/api/v1/compress",
+        httplib::MultipartFormDataItems{
+            {"file", std::string(1000, 'Q'), "runs.bin", "application/octet-stream"},
+            {"rle", "true", "", ""}});
+    REQUIRE(rle_res);
+    REQUIRE(rle_res->status == 202);
+    const std::string rle_jid = json::parse(rle_res->body).at("jobId").get<std::string>();
+    REQUIRE(json::parse(wait_for_job_done(client, rle_jid))["state"] == "done");
+
     srv.stop();
     fs::remove_all(home);
 }

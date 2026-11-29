@@ -126,14 +126,16 @@ Then each block (header + payload) is sealed as one authenticated chunk, with th
 ## 6. `.nzar` (multi-file archive)
 
 ```
-magic "NZAR" | version u8 | reserved u8 | entry_count u32
-Entry 0: [entry header][complete .nzip stream]
+magic "NZAR" | version u8 (1) | reserved u8 (0) | entry_count u32
+Entry 0: [entry header: path_len u16 | path UTF-8 | kind u8 | mtime u64 | size u64 | comp_size u64]
+         [complete .nzip stream of comp_size bytes if kind == 0, else 0 bytes]
 Entry 1: …
 Index: entry_count × { path_len u16, path UTF-8, kind u8 (0 file, 1 dir),
                        mtime u64, size u64, offset u64, comp_size u64 }
 Footer: index_offset u64 | index_crc32 u32 | "NZAE"
 ```
 
+- `offset` in the trailing `Index` is the byte offset of the entry's `.nzip` stream inside the `.nzar` file.
 - Paths are relative, `/`-separated, and normalized on write.
 - On extract, reject absolute paths, `..` segments, and symlink escapes (see `SECURITY.md`).
 - The trailing index allows listing and extracting one file without reading the rest.
@@ -150,6 +152,6 @@ Footer: index_offset u64 | index_crc32 u32 | "NZAE"
 1. File ≥ minimum size; magic matches.
 2. Version supported; reserved bytes zero.
 3. Header CRC.
-4. Size sanity (`orig_size` ≤ configured limit; `block_count × block_size` consistent).
+4. Size sanity (`orig_size` ≤ configured limit; `block_count × block_size` consistent, or bounded by RLE pre-pass length when flag bit 2 is set).
 5. Per block: type known, lengths sane, tables valid (Kraft), payload within file bounds.
-6. After decoding: output length equals `orig_size`, CRC-32 equals `orig_crc32`, footer present.
+6. After decoding (and RLE decoding if flag bit 2 is set): output length equals `orig_size`, CRC-32 equals `orig_crc32`, footer present.

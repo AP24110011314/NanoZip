@@ -81,6 +81,7 @@ struct CompressOptions {
     Algo algo = Algo::Huffman;
     uint32_t block_size = kDefaultBlockSize;
     uint32_t threads = 0;  // 0 = auto (hardware_concurrency)
+    bool rle = false;
     bool include_metadata = false;
     std::string filename;
     int64_t mtime = 0;

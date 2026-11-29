@@ -1,4 +1,4 @@
-export function setupDropzone({ zoneEl, inputEl, onFileSelected }) {
+export function setupDropzone({ zoneEl, inputEl, onFilesSelected }) {
   const activate = (on) => {
     zoneEl.classList.toggle("drag-over", on);
   };
@@ -20,13 +20,13 @@ export function setupDropzone({ zoneEl, inputEl, onFileSelected }) {
     e.preventDefault();
     activate(false);
     if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onFileSelected(e.dataTransfer.files[0]);
+      onFilesSelected(Array.from(e.dataTransfer.files));
     }
   });
 
   inputEl.addEventListener("change", () => {
     if (inputEl.files && inputEl.files.length > 0) {
-      onFileSelected(inputEl.files[0]);
+      onFilesSelected(Array.from(inputEl.files));
     }
   });
 }

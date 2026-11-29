@@ -330,6 +330,62 @@ void JobManager::enqueue_decompress(std::string job_id, fs::path job_dir, std::s
     });
 }
 
+void JobManager::enqueue_archive(std::string job_id, fs::path job_dir,
+                                 std::vector<ArchiveInput> inputs, std::string output_path,
+                                 std::string download_name, CompressOptions options) {
+    auto entry = std::make_shared<JobEntry>();
+    entry->snap.id = job_id;
+    entry->snap.type = "archive";
+    entry->snap.state = JobState::Queued;
+    entry->snap.progress = 0.0;
+    entry->snap.stage = "encoding";
+    entry->snap.job_dir = job_dir.string();
+    entry->snap.result_path = output_path;
+    entry->snap.download_name = std::move(download_name);
+    entry->snap.created_at = std::chrono::steady_clock::now();
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        jobs_[job_id] = entry;
+    }
+
+    pool_->submit([this, entry, job_id, inputs = std::move(inputs),
+                   output_path = std::move(output_path), options = std::move(options)]() mutable {
+        if (entry->cancel_flag.load(std::memory_order_relaxed)) {
+            const Error err{ErrorCode::Cancelled, "Job cancelled before starting", ""};
+            finish_job(job_id, JobState::Cancelled, nullptr, &err);
+            return;
+        }
+
+        update_progress(job_id, 20.0, Stage::Encoding);
+        const auto res = Archive::create_from_inputs(inputs, output_path, options);
+
+        for (const auto& inp : inputs) {
+            std::error_code rm_ec;
+            fs::remove(inp.source_path, rm_ec);
+        }
+
+        if (!res.ok()) {
+            logger_.warn("jobs", "Archive job " + job_id + " failed: " + res.error().message);
+            finish_job(job_id, JobState::Failed, nullptr, &res.error());
+            return;
+        }
+
+        Stats s;
+        s.original_size = res.value().total_original_size;
+        s.compressed_size = res.value().archive_size;
+        s.block_count = res.value().entry_count;
+        s.algo = static_cast<uint8_t>(options.algo);
+        s.duration_ms = res.value().duration_ms;
+        s.filename = entry->snap.download_name;
+        s.has_metadata = true;
+        s.finalize_derived();
+
+        logger_.info("jobs", "Job " + job_id + " archive complete");
+        finish_job(job_id, JobState::Done, &s, nullptr);
+    });
+}
+
 bool JobManager::get_job(const std::string& job_id, JobSnapshot& out) const {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = jobs_.find(job_id);

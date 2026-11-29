@@ -41,10 +41,10 @@
       </div>
 
       <div id="file-input-section">
-        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a file here or click to select">
-          <p class="dropzone-title">Drag &amp; drop a file here, or click to browse</p>
-          <p class="dropzone-sub">Any file type supported (bytes 0–255). Drop a .nzip file in Decompress mode.</p>
-          <input id="file-input" type="file" class="hidden">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop file(s) here or click to select">
+          <p class="dropzone-title">Drag &amp; drop one or more files here, or click to browse</p>
+          <p class="dropzone-sub">Single file -> .nzip · Multiple files -> .nzar archive · Drop .nzip/.nzar in Decompress mode.</p>
+          <input id="file-input" type="file" multiple class="hidden">
           <div id="file-pill" class="file-pill hidden">
             <strong id="selected-file-name"></strong>
             <span id="selected-file-size" class="mono muted"></span>
@@ -72,6 +72,10 @@
           <div class="field">
             <label for="block-kb-input">Block size (KiB)</label>
             <input id="block-kb-input" type="number" min="64" max="16384" step="64" value="1024">
+          </div>
+          <div class="field">
+            <label for="rle-checkbox">RLE pre-pass</label>
+            <label><input id="rle-checkbox" type="checkbox"> Collapse long byte runs</label>
           </div>
           <div class="field">
             <label for="password-input">Password (Phase 7)</label>
@@ -107,6 +111,17 @@
       <div class="actions-row">
         <span class="muted">Streaming via Server-Sent Events</span>
         <button id="cancel-btn" class="btn btn-danger btn-sm" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <section id="archive-card" class="card hidden" aria-live="polite">
+      <h2>Archive Contents (.nzar)</h2>
+      <p id="archive-meta" class="muted mono"></p>
+      <div class="data-table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Kind</th><th>Path</th><th>Original</th><th>Compressed</th><th>Action</th></tr></thead>
+          <tbody id="archive-body"></tbody>
+        </table>
       </div>
     </section>
 

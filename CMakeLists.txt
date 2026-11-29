@@ -37,6 +37,7 @@ endif()
 # Core library (pure C++17: never depends on HTTP or CLI)
 add_library(nanozip_core STATIC
     src/core/analyzer.cpp
+    src/core/archive.cpp
     src/core/bitio.cpp
     src/core/canonical.cpp
     src/core/codec.cpp
@@ -44,6 +45,7 @@ add_library(nanozip_core STATIC
     src/core/crc32.cpp
     src/core/errors.cpp
     src/core/huffman.cpp
+    src/core/rle.cpp
     src/core/sha256.cpp
     src/core/stats.cpp
     src/core/thread_pool.cpp
@@ -129,6 +131,7 @@ if(NANOZIP_BUILD_TESTS)
     add_executable(nanozip_tests
         tests/unit/test_smoke.cpp
         tests/unit/test_analyzer.cpp
+        tests/unit/test_archive.cpp
         tests/unit/test_bitio.cpp
         tests/unit/test_huffman.cpp
         tests/unit/test_container.cpp

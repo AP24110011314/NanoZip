@@ -1,5 +1,6 @@
 #pragma once
 
+#include "nanozip/archive.hpp"
 #include "nanozip/container.hpp"
 #include "nanozip/errors.hpp"
 #include "nanozip/stats.hpp"
@@ -69,6 +70,10 @@ public:
     void enqueue_decompress(std::string job_id, std::filesystem::path job_dir,
                             std::string input_path, std::string output_path,
                             std::string download_name, DecompressOptions options);
+
+    void enqueue_archive(std::string job_id, std::filesystem::path job_dir,
+                         std::vector<ArchiveInput> inputs, std::string output_path,
+                         std::string download_name, CompressOptions options);
 
     [[nodiscard]] bool get_job(const std::string& job_id, JobSnapshot& out) const;
     [[nodiscard]] bool wait_for_update(const std::string& job_id, uint64_t known_version,

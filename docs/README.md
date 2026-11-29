@@ -6,7 +6,7 @@ NanoZip compresses any file (not just text) into a compact `.nzip` container and
 
 ## Status
 
-Phase 5 (Visualization and analytics) complete; next: Phase 6 (Archives). See `docs/IMPLEMENTATION_PLAN.md` and `docs/DECISIONS.md`.
+Phase 6 (Archives) complete; next: Phase 7 (Advanced: encryption, LZ77+Huffman, auto mode). See `docs/IMPLEMENTATION_PLAN.md` and `docs/DECISIONS.md`.
 
 ## Key facts
 

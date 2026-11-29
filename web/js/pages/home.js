@@ -2,8 +2,11 @@ import {
   ApiError,
   cancelJob,
   estimateCompression,
+  extractArchiveEntry,
   getConfig,
   getJob,
+  listArchive,
+  startArchive,
   startCompress,
   startDecompress,
   verifyArchive,
@@ -16,7 +19,7 @@ import { initTheme } from "../theme.js";
 initTheme();
 
 let mode = "compress"; // compress | decompress | text
-let selectedFile = null;
+let selectedFiles = [];
 let currentJobId = null;
 let unsubscribeEvents = null;
 let pollTimer = null;
@@ -35,6 +38,7 @@ const els = {
   optionsPanel: document.getElementById("options-panel"),
   algoSelect: document.getElementById("algo-select"),
   blockKbInput: document.getElementById("block-kb-input"),
+  rleCheckbox: document.getElementById("rle-checkbox"),
   estimateBanner: document.getElementById("estimate-banner"),
   actionBtn: document.getElementById("action-btn"),
   configHint: document.getElementById("config-hint"),
@@ -47,6 +51,9 @@ const els = {
   progressTrack: document.getElementById("progress-track"),
   progressFill: document.getElementById("progress-fill"),
   cancelBtn: document.getElementById("cancel-btn"),
+  archiveCard: document.getElementById("archive-card"),
+  archiveMeta: document.getElementById("archive-meta"),
+  archiveBody: document.getElementById("archive-body"),
   resultCard: document.getElementById("result-card"),
   storedNotice: document.getElementById("stored-notice"),
   statOrig: document.getElementById("stat-orig"),
@@ -94,11 +101,25 @@ function setProgress(pct, stage) {
   els.progressStage.textContent = stage || "processing";
 }
 
+function isNzarSelected() {
+  return (
+    mode === "decompress" &&
+    selectedFiles.length === 1 &&
+    selectedFiles[0].name.toLowerCase().endsWith(".nzar")
+  );
+}
+
 function updateActionEnabled() {
   if (mode === "text") {
     els.actionBtn.disabled = els.textArea.value.length === 0;
+    els.actionBtn.textContent = "Compress Text";
+  } else if (mode === "decompress") {
+    els.actionBtn.disabled = selectedFiles.length === 0;
+    els.actionBtn.textContent = isNzarSelected() ? "Inspect .nzar Archive" : "Decompress File";
   } else {
-    els.actionBtn.disabled = selectedFile === null;
+    els.actionBtn.disabled = selectedFiles.length === 0;
+    els.actionBtn.textContent =
+      selectedFiles.length > 1 ? `Create .nzar Archive (${selectedFiles.length} files)` : "Compress Now";
   }
 }
 
@@ -112,11 +133,11 @@ function setMode(nextMode) {
   els.fileSection.classList.toggle("hidden", mode === "text");
   els.textSection.classList.toggle("hidden", mode !== "text");
   els.optionsPanel.classList.toggle("hidden", mode === "decompress");
-  els.actionBtn.textContent = mode === "decompress" ? "Decompress File" : "Compress Now";
+  els.archiveCard.classList.add("hidden");
   els.estimateBanner.classList.add("hidden");
   clearError();
   updateActionEnabled();
-  if (mode === "compress" && selectedFile) {
+  if (mode === "compress" && selectedFiles.length === 1) {
     void refreshEstimate();
   } else if (mode === "text" && els.textArea.value.length > 0) {
     void refreshEstimate();
@@ -124,7 +145,7 @@ function setMode(nextMode) {
 }
 
 async function refreshEstimate() {
-  if (mode === "decompress") {
+  if (mode === "decompress" || (mode === "compress" && selectedFiles.length > 1)) {
     els.estimateBanner.classList.add("hidden");
     return;
   }
@@ -135,14 +156,14 @@ async function refreshEstimate() {
       return;
     }
     fd.append("text", els.textArea.value);
-  } else if (selectedFile) {
-    // Only pre-estimate files <= 16 MiB client upload preview to stay snappy
-    if (selectedFile.size > 16 * 1024 * 1024) {
+  } else if (selectedFiles.length === 1) {
+    const f = selectedFiles[0];
+    if (f.size > 16 * 1024 * 1024) {
       els.estimateBanner.textContent = "Large file selected — click Compress Now to begin.";
       els.estimateBanner.classList.remove("hidden");
       return;
     }
-    fd.append("file", selectedFile);
+    fd.append("file", f);
   } else {
     return;
   }
@@ -209,23 +230,92 @@ async function finishPolling(jobId) {
   }
 }
 
+async function inspectNzarFile(archiveFile) {
+  clearError();
+  const fd = new FormData();
+  fd.append("file", archiveFile);
+  try {
+    const data = await listArchive(fd);
+    els.archiveMeta.textContent =
+      `${data.entryCount} entries · Original: ${formatBytes(data.totalOriginalSize)} · Archive: ${formatBytes(data.archiveSize)}`;
+    els.archiveBody.replaceChildren();
+    for (const e of data.entries || []) {
+      const tr = document.createElement("tr");
+      const tdKind = document.createElement("td");
+      tdKind.className = "mono";
+      tdKind.textContent = e.kind;
+      const tdPath = document.createElement("td");
+      tdPath.className = "mono";
+      tdPath.textContent = e.path;
+      const tdOrig = document.createElement("td");
+      tdOrig.className = "mono";
+      tdOrig.textContent = formatBytes(e.size);
+      const tdComp = document.createElement("td");
+      tdComp.className = "mono";
+      tdComp.textContent = formatBytes(e.compSize);
+      const tdAct = document.createElement("td");
+      if (e.kind === "file") {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-sm";
+        btn.textContent = "Extract";
+        btn.addEventListener("click", async () => {
+          const exFd = new FormData();
+          exFd.append("file", archiveFile);
+          exFd.append("entry", e.path);
+          try {
+            const blob = await extractArchiveEntry(exFd);
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = e.path.split("/").pop() || "extracted.bin";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+          } catch (err) {
+            showError(err.message || "Extract failed", err.hint || "");
+          }
+        });
+        tdAct.appendChild(btn);
+      }
+      tr.append(tdKind, tdPath, tdOrig, tdComp, tdAct);
+      els.archiveBody.appendChild(tr);
+    }
+    els.archiveCard.classList.remove("hidden");
+  } catch (err) {
+    showError(err.message || "Failed reading .nzar archive", err.hint || "");
+  }
+}
+
 async function runJob() {
   clearError();
   els.resultCard.classList.add("hidden");
   els.verifyBadge.classList.add("hidden");
 
+  if (isNzarSelected()) {
+    await inspectNzarFile(selectedFiles[0]);
+    return;
+  }
+
   const fd = new FormData();
+  const isBatchArchive = mode === "compress" && selectedFiles.length > 1;
   if (mode === "text") {
     fd.append("text", els.textArea.value);
     fd.append("filename", "pasted.txt");
+  } else if (isBatchArchive) {
+    for (const f of selectedFiles) {
+      fd.append("file", f);
+    }
   } else {
-    if (!selectedFile) return;
-    fd.append("file", selectedFile);
+    if (selectedFiles.length === 0) return;
+    fd.append("file", selectedFiles[0]);
   }
 
   if (mode !== "decompress") {
     fd.append("algo", els.algoSelect.value);
     fd.append("blockKB", els.blockKbInput.value || "1024");
+    fd.append("rle", els.rleCheckbox && els.rleCheckbox.checked ? "true" : "false");
   }
 
   els.actionBtn.disabled = true;
@@ -234,7 +324,11 @@ async function runJob() {
 
   try {
     const res =
-      mode === "decompress" ? await startDecompress(fd) : await startCompress(fd);
+      mode === "decompress"
+        ? await startDecompress(fd)
+        : isBatchArchive
+        ? await startArchive(fd)
+        : await startCompress(fd);
     currentJobId = res.jobId;
 
     unsubscribeEvents = subscribeJobEvents(res.events, {
@@ -273,15 +367,22 @@ for (const tab of els.tabs) {
 setupDropzone({
   zoneEl: els.dropzone,
   inputEl: els.fileInput,
-  onFileSelected: (file) => {
-    selectedFile = file;
+  onFilesSelected: (files) => {
+    selectedFiles = files;
+    const total = files.reduce((acc, f) => acc + f.size, 0);
     // Escape safely by using textContent only
-    els.fileName.textContent = file.name;
-    els.fileSize.textContent = formatBytes(file.size);
+    els.fileName.textContent =
+      files.length === 1 ? files[0].name : `${files.length} files selected`;
+    els.fileSize.textContent = formatBytes(total);
     els.filePill.classList.remove("hidden");
+    els.archiveCard.classList.add("hidden");
     clearError();
     updateActionEnabled();
-    void refreshEstimate();
+    if (isNzarSelected()) {
+      void inspectNzarFile(files[0]);
+    } else {
+      void refreshEstimate();
+    }
   },
 });
 

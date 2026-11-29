@@ -88,3 +88,22 @@ export async function runBenchCorpus() {
   const res = await fetch("/api/v1/bench/corpus");
   return parseResponse(res);
 }
+
+export async function startArchive(formData) {
+  const res = await fetch("/api/v1/archive", { method: "POST", body: formData });
+  return parseResponse(res);
+}
+
+export async function listArchive(formData) {
+  const res = await fetch("/api/v1/archive/list", { method: "POST", body: formData });
+  return parseResponse(res);
+}
+
+export async function extractArchiveEntry(formData) {
+  const res = await fetch("/api/v1/archive/extract", { method: "POST", body: formData });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new ApiError(res.status, body);
+  }
+  return res.blob();
+}

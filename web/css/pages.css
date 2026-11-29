@@ -191,6 +191,7 @@
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--glass-bg);
+  min-width: 240px;
 }
 
 .viz-wrap {

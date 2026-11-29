@@ -6,7 +6,7 @@ NanoZip compresses any file (not just text) into a compact `.nzip` container and
 
 ## Status
 
-Phase 6 (Archives) complete; next: Phase 7 (Advanced: encryption, LZ77+Huffman, auto mode). See `docs/IMPLEMENTATION_PLAN.md` and `docs/DECISIONS.md`.
+Phase 7 (Advanced: encryption, LZ77+Huffman, auto mode, adaptive CLI demo) complete; next: Phase 8 (Polish and delivery). See `docs/IMPLEMENTATION_PLAN.md` and `docs/DECISIONS.md`.
 
 ## Key facts
 
@@ -40,13 +40,15 @@ Phase 6 (Archives) complete; next: Phase 7 (Advanced: encryption, LZ77+Huffman, 
 ## Planned CLI (summary)
 
 ```
-nanozip compress   <input> [-o out.nzip] [--algo huffman|lz77h|auto] [--password]
-nanozip decompress <input.nzip> [-o out]
+nanozip compress   <input|dir> [-o out] [--algo huffman|lz77h|auto|stored] [--password PW]
+nanozip decompress <input.nzip> [-o out] [--password PW]
 nanozip stats      <input.nzip | input>
 nanozip codes      <input> [--format table|json|csv]
 nanozip tree       <input>
-nanozip verify     <input.nzip>
+nanozip verify     <input.nzip> [--password PW]
 nanozip list       <archive.nzar>
+nanozip extract    <archive.nzar> [-o dest_dir]
+nanozip adaptive   <input>
 nanozip serve      [--port 8080]
 nanozip bench      <path>
 ```

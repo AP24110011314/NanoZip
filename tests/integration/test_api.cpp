@@ -463,6 +463,66 @@ TEST_CASE("Phase 5 analyze, hexview, history, benchmark, and static UI routes",
     const std::string rle_jid = json::parse(rle_res->body).at("jobId").get<std::string>();
     REQUIRE(json::parse(wait_for_job_done(client, rle_jid))["state"] == "done");
 
+    // Phase 7: lz77h estimate/compress + password-encrypted compress -> wrong/right decrypt + verify
+    const std::string p7_text =
+        "NanoZip Phase 7 encrypted LZ77+Huffman API test string repeated several times! "
+        "NanoZip Phase 7 encrypted LZ77+Huffman API test string repeated several times! ";
+    const auto p7_est = client.Post(
+        "/api/v1/estimate",
+        httplib::MultipartFormDataItems{{"text", p7_text, "", ""}, {"algo", "lz77h", "", ""}});
+    REQUIRE(p7_est);
+    REQUIRE(p7_est->status == 200);
+
+    const auto p7_comp = client.Post(
+        "/api/v1/compress",
+        httplib::MultipartFormDataItems{
+            {"file", p7_text, "secret.txt", "text/plain"},
+            {"algo", "lz77h", "", ""},
+            {"password", "api-pass-7", "", ""}});
+    REQUIRE(p7_comp);
+    REQUIRE(p7_comp->status == 202);
+    const std::string p7_jid = json::parse(p7_comp->body).at("jobId").get<std::string>();
+    const auto p7_job = json::parse(wait_for_job_done(client, p7_jid));
+    REQUIRE(p7_job["state"] == "done");
+    REQUIRE(p7_job["stats"]["encrypted"] == true);
+
+    const auto p7_dl = client.Get(p7_job["download"].get<std::string>());
+    REQUIRE(p7_dl);
+    REQUIRE(p7_dl->status == 200);
+
+    const auto p7_ver_bad = client.Post(
+        "/api/v1/verify",
+        httplib::MultipartFormDataItems{
+            {"file", p7_dl->body, "secret.txt.nzip", "application/octet-stream"},
+            {"password", "wrong-pw", "", ""}});
+    REQUIRE(p7_ver_bad);
+    REQUIRE(p7_ver_bad->status == 422);
+    REQUIRE(json::parse(p7_ver_bad->body)["error"]["code"] == 3002);
+    REQUIRE(json::parse(p7_ver_bad->body)["error"]["name"] == "BAD_PASSWORD");
+
+    const auto p7_ver_ok = client.Post(
+        "/api/v1/verify",
+        httplib::MultipartFormDataItems{
+            {"file", p7_dl->body, "secret.txt.nzip", "application/octet-stream"},
+            {"password", "api-pass-7", "", ""}});
+    REQUIRE(p7_ver_ok);
+    REQUIRE(p7_ver_ok->status == 200);
+    REQUIRE(json::parse(p7_ver_ok->body)["valid"] == true);
+
+    const auto p7_dec = client.Post(
+        "/api/v1/decompress",
+        httplib::MultipartFormDataItems{
+            {"file", p7_dl->body, "secret.txt.nzip", "application/octet-stream"},
+            {"password", "api-pass-7", "", ""}});
+    REQUIRE(p7_dec);
+    REQUIRE(p7_dec->status == 202);
+    const std::string p7_djid = json::parse(p7_dec->body).at("jobId").get<std::string>();
+    const auto p7_djob = json::parse(wait_for_job_done(client, p7_djid));
+    REQUIRE(p7_djob["state"] == "done");
+    const auto p7_rest = client.Get(p7_djob["download"].get<std::string>());
+    REQUIRE(p7_rest);
+    REQUIRE(p7_rest->body == p7_text);
+
     srv.stop();
     fs::remove_all(home);
 }

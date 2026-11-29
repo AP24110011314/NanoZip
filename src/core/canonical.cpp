@@ -345,4 +345,55 @@ Result<std::vector<uint8_t>> DecodeTable::decode(BitReader& reader, uint64_t ori
     return Result<std::vector<uint8_t>>::success(std::move(out));
 }
 
+Result<uint8_t> DecodeTable::decode_one(BitReader& reader) const {
+    if (unique_symbols_ == 0) {
+        return Result<uint8_t>::failure(ErrorCode::DataCorrupt, "Empty Huffman table");
+    }
+    if (unique_symbols_ == 1) {
+        uint8_t bit = 0;
+        if (!reader.read_bit(bit)) {
+            return Result<uint8_t>::failure(ErrorCode::Truncated,
+                                            "Bitstream truncated in single-symbol data");
+        }
+        if (bit != 0) {
+            return Result<uint8_t>::failure(ErrorCode::DataCorrupt,
+                                            "Corrupt bit in single-symbol data");
+        }
+        return Result<uint8_t>::success(single_symbol_);
+    }
+    if (lookup_bits_ > 0) {
+        const uint64_t rem = reader.bits_remaining();
+        if (rem == 0) {
+            return Result<uint8_t>::failure(ErrorCode::Truncated,
+                                            "Bitstream ended unexpectedly");
+        }
+        const uint32_t bits = reader.peek_bits(lookup_bits_);
+        const DecodeEntry entry = fast_table_[bits];
+        if (entry.length == 0) {
+            return Result<uint8_t>::failure(ErrorCode::DataCorrupt,
+                                            "Invalid Huffman code encountered");
+        }
+        if (entry.length > rem) {
+            return Result<uint8_t>::failure(ErrorCode::Truncated, "Bitstream truncated mid-symbol");
+        }
+        reader.consume_bits(entry.length);
+        return Result<uint8_t>::success(entry.symbol);
+    }
+    uint64_t code = 0;
+    for (uint8_t len = 1; len <= max_length_; ++len) {
+        uint8_t bit = 0;
+        if (!reader.read_bit(bit)) {
+            return Result<uint8_t>::failure(ErrorCode::Truncated, "Bitstream truncated mid-symbol");
+        }
+        code = (code << 1U) | bit;
+        const uint16_t count = length_counts_[len];
+        if (count > 0 && code >= first_code_[len] && code - first_code_[len] < count) {
+            const std::size_t idx =
+                symbol_offsets_[len] + static_cast<std::size_t>(code - first_code_[len]);
+            return Result<uint8_t>::success(sorted_symbols_[idx]);
+        }
+    }
+    return Result<uint8_t>::failure(ErrorCode::DataCorrupt, "Invalid canonical code encountered");
+}
+
 }  // namespace nanozip

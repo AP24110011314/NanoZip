@@ -2,8 +2,10 @@
 
 #include "nanozip/analyzer.hpp"
 #include "nanozip/archive.hpp"
+#include "nanozip/bitio.hpp"
 #include "nanozip/canonical.hpp"
 #include "nanozip/container.hpp"
+#include "nanozip/crypto.hpp"
 #include "nanozip/huffman.hpp"
 #include "nanozip/nanozip.hpp"
 #include "server/benchmark.hpp"
@@ -134,6 +136,9 @@ void print_stats(std::ostream& out, const Stats& stats, bool is_decompress) {
     if (stats.has_metadata) {
         out << "Metadata name   : " << stats.filename << "\n";
     }
+    if (stats.encrypted) {
+        out << "Encrypted       : yes (Argon2id + XChaCha20-Poly1305)\n";
+    }
     if (stats.duration_ms > 0.0) {
         out << std::setprecision(2) << "Duration        : " << stats.duration_ms << " ms";
         if (stats.throughput_mbps > 0.0) {
@@ -148,7 +153,7 @@ void print_stats(std::ostream& out, const Stats& stats, bool is_decompress) {
 
 int cmd_compress(const std::string& input_path, const std::string& output_path,
                  const std::string& algo_str, uint32_t block_kb, uint32_t threads, bool rle,
-                 bool metadata) {
+                 bool metadata, const std::string& password, KdfPreset kdf_preset) {
     CompressOptions opts;
     if (algo_str == "huffman" || algo_str.empty()) {
         opts.algo = Algo::Huffman;
@@ -161,7 +166,7 @@ int cmd_compress(const std::string& input_path, const std::string& output_path,
     } else {
         print_error(std::cerr, Error{ErrorCode::UnsupportedType,
                                      "Unknown algorithm: " + algo_str,
-                                     "Supported in this build: huffman, stored"});
+                                     "Supported: huffman, lz77h, auto, stored"});
         return exit_code_for(ErrorCode::UnsupportedType);
     }
 
@@ -173,9 +178,19 @@ int cmd_compress(const std::string& input_path, const std::string& output_path,
     opts.block_size = block_kb * 1024U;
     opts.threads = threads;
     opts.rle = rle;
+    opts.password = password;
+    opts.kdf_preset = kdf_preset;
 
     std::error_code ec;
     if (input_path != "-" && fs::is_directory(input_path, ec)) {
+        if (!opts.password.empty()) {
+            secure_zero(opts.password);
+            print_error(std::cerr,
+                        Error{ErrorCode::UnsupportedType,
+                              "Password encryption applies to .nzip files, not .nzar directories",
+                              "Archive the directory first or encrypt individual .nzip files."});
+            return exit_code_for(ErrorCode::UnsupportedType);
+        }
         std::string out_nzar = output_path;
         if (out_nzar.empty()) {
             fs::path p(input_path);
@@ -209,6 +224,7 @@ int cmd_compress(const std::string& input_path, const std::string& output_path,
 
     const std::string out = output_path.empty() ? default_compress_output(input_path) : output_path;
     auto res = Container::compress_file(input_path, out, opts);
+    secure_zero(opts.password);
     if (!res.ok()) {
         print_error(std::cerr, res.error());
         return exit_code_for(res.error().code);
@@ -274,9 +290,10 @@ int cmd_extract(const std::string& nzar_path, const std::string& dest_dir,
 }
 
 int cmd_decompress(const std::string& input_path, const std::string& output_path, uint32_t threads,
-                   uint64_t max_output_mb) {
+                   uint64_t max_output_mb, const std::string& password) {
     DecompressOptions opts;
     opts.threads = threads;
+    opts.password = password;
     if (max_output_mb > 0) {
         opts.max_output_bytes = max_output_mb * 1024ULL * 1024ULL;
     }
@@ -284,6 +301,7 @@ int cmd_decompress(const std::string& input_path, const std::string& output_path
     const std::string out =
         output_path.empty() ? default_decompress_output(input_path) : output_path;
     auto res = Container::decompress_file(input_path, out, opts);
+    secure_zero(opts.password);
     if (!res.ok()) {
         print_error(std::cerr, res.error());
         return exit_code_for(res.error().code);
@@ -370,8 +388,11 @@ int cmd_tree(const std::string& input_path) {
     return 0;
 }
 
-int cmd_verify(const std::string& nzip_path) {
-    auto res = Container::verify_file(nzip_path);
+int cmd_verify(const std::string& nzip_path, const std::string& password) {
+    DecompressOptions opts;
+    opts.password = password;
+    auto res = Container::verify_file(nzip_path, opts);
+    secure_zero(opts.password);
     if (!res.ok()) {
         print_error(std::cerr, res.error());
         return exit_code_for(res.error().code);
@@ -381,6 +402,128 @@ int cmd_verify(const std::string& nzip_path) {
     crc_oss << std::hex << std::setw(8) << std::setfill('0') << s.orig_crc32;
     std::cout << "OK: " << nzip_path << " | originalSize=" << s.original_size
               << " B | blocks=" << s.block_count << " | crc=" << crc_oss.str() << '\n';
+    return 0;
+}
+
+int cmd_adaptive(const std::string& input_path) {
+    std::error_code ec;
+    if (!fs::exists(input_path, ec)) {
+        const Error err{ErrorCode::FileNotFound, "File does not exist: " + input_path, ""};
+        print_error(std::cerr, err);
+        return exit_code_for(err.code);
+    }
+    if (fs::is_directory(input_path, ec)) {
+        const Error err{ErrorCode::UnsupportedType, "Path is a directory: " + input_path, ""};
+        print_error(std::cerr, err);
+        return exit_code_for(err.code);
+    }
+    const uint64_t fsize = fs::file_size(input_path, ec);
+    if (ec || fsize > 16ULL * 1024ULL * 1024ULL) {
+        const Error err{ErrorCode::SizeLimit,
+                        "Adaptive educational demo supports files up to 16 MiB", ""};
+        print_error(std::cerr, err);
+        return exit_code_for(err.code);
+    }
+
+    std::ifstream in(input_path, std::ios::binary);
+    if (!in.is_open()) {
+        const Error err{ErrorCode::ReadError, "Cannot open file: " + input_path, ""};
+        print_error(std::cerr, err);
+        return exit_code_for(err.code);
+    }
+    std::vector<uint8_t> data(static_cast<std::size_t>(fsize));
+    if (fsize > 0 && !in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(fsize))) {
+        const Error err{ErrorCode::ReadError, "Failed reading file: " + input_path, ""};
+        print_error(std::cerr, err);
+        return exit_code_for(err.code);
+    }
+
+    auto should_rebuild = [&](std::size_t step) {
+        if (data.size() <= 8192) {
+            return true;
+        }
+        return (step < 256) || ((step & 63U) == 63U);
+    };
+
+    Frequencies enc_freq;
+    enc_freq.counts.fill(1ULL);
+    enc_freq.total_bytes = 256ULL;
+    enc_freq.unique_symbols = 256;
+
+    CodeLengths enc_len = HuffmanBuilder::build_length_limited(enc_freq, 15);
+    auto enc_codes_res = CanonicalCoder::build_codes(enc_len);
+    if (!enc_codes_res.ok()) {
+        print_error(std::cerr, enc_codes_res.error());
+        return exit_code_for(enc_codes_res.error().code);
+    }
+    CodeTable enc_codes = enc_codes_res.value();
+
+    BitWriter writer;
+    std::size_t rebuilds = 1;
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        const uint8_t b = data[i];
+        const CanonicalCode& c = enc_codes[b];
+        writer.write_bits(c.code, c.length);
+        ++enc_freq.counts[b];
+        ++enc_freq.total_bytes;
+        if (should_rebuild(i)) {
+            enc_len = HuffmanBuilder::build_length_limited(enc_freq, 15);
+            enc_codes = CanonicalCoder::build_codes(enc_len).value();
+            ++rebuilds;
+        }
+    }
+    writer.flush();
+
+    Frequencies dec_freq;
+    dec_freq.counts.fill(1ULL);
+    dec_freq.total_bytes = 256ULL;
+    dec_freq.unique_symbols = 256;
+    CodeLengths dec_len = HuffmanBuilder::build_length_limited(dec_freq, 15);
+    auto dt_res = DecodeTable::build(dec_len);
+    if (!dt_res.ok()) {
+        print_error(std::cerr, dt_res.error());
+        return exit_code_for(dt_res.error().code);
+    }
+    DecodeTable dt = std::move(dt_res.value());
+
+    BitReader reader(writer.bytes().data(), writer.bytes().size(), writer.bit_count());
+    std::vector<uint8_t> restored;
+    restored.reserve(data.size());
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        auto sym_res = dt.decode_one(reader);
+        if (!sym_res.ok()) {
+            print_error(std::cerr, sym_res.error());
+            return exit_code_for(sym_res.error().code);
+        }
+        const uint8_t sym = sym_res.value();
+        restored.push_back(sym);
+        ++dec_freq.counts[sym];
+        ++dec_freq.total_bytes;
+        if (should_rebuild(i)) {
+            dec_len = HuffmanBuilder::build_length_limited(dec_freq, 15);
+            dt = DecodeTable::build(dec_len).value();
+        }
+    }
+
+    if (restored != data) {
+        const Error err{ErrorCode::DataCorrupt, "Adaptive round-trip verification failed", ""};
+        print_error(std::cerr, err);
+        return exit_code_for(err.code);
+    }
+
+    const uint64_t adaptive_bytes = writer.bytes().size();
+    const double bpb = data.empty()
+                           ? 0.0
+                           : static_cast<double>(writer.bit_count()) / static_cast<double>(data.size());
+    std::cout << "Adaptive Huffman (CLI-only educational mode — not written to .nzip)\n\n"
+              << "Input file      : " << input_path << '\n'
+              << "Original size   : " << data.size() << " B (" << Stats::format_bytes(data.size())
+              << ")\n"
+              << "Adaptive coded  : " << adaptive_bytes << " B (" << writer.bit_count()
+              << " bits, zero header overhead)\n"
+              << std::fixed << std::setprecision(3) << "Avg bits/byte   : " << bpb << '\n'
+              << "Tree rebuilds   : " << rebuilds << '\n'
+              << "Round-trip      : VERIFIED OK (byte-identical)\n";
     return 0;
 }
 

@@ -86,8 +86,11 @@ Constraints the decoder must enforce:
 - Kraft sum equals exactly 1 (`Σ 2^-len == 1`): rejects incomplete or oversubscribed tables.
 - `bit_count ≤ payload bytes × 8` and decoding must produce exactly `raw_len` symbols.
 
-### 2.4 lz77h block (type 3, optional phase 7)
-Two Huffman tables (literal/length alphabet 0–285 and distance alphabet 0–29, DEFLATE-style) followed by the token bit stream. Detailed layout is specified when phase 7 starts; the type byte is reserved now so v1 readers fail cleanly with `UNSUPPORTED_VERSION`/`UNSUPPORTED_TYPE`.
+### 2.4 lz77h block (type 3, phase 7)
+DEFLATE-style LZ77 (32 KiB window, min match 3, max match 258) followed by two canonical Huffman tables (lengths capped at 15 bits):
+- `litlen_mode u8`: `0` dense (143 bytes = 286 nibbles, high nibble first) or `1` sparse (`count u16 LE` + `count × { sym u16 LE, len u8 }`) for symbols `0..285` (`0..255` literals, `257..285` DEFLATE match lengths with 0–5 extra bits).
+- `dist_mode u8`: `0` dense (15 bytes = 30 nibbles, high nibble first) or `1` sparse (`count u8` + `count × { sym u8, len u8 }`) for distance symbols `0..29` (0–13 extra bits).
+- `bit_count u32 LE` + `ceil(bit_count / 8)` bytes of MSB-first packed codes and extra bits.
 
 ## 3. Footer
 
@@ -117,11 +120,11 @@ Total payload 33 bits → 5 bytes. Sparse table = 1 + 5×2 = 11 bytes. Even so, 
 
 ```
 16 bytes  Argon2id salt
- 4 bytes  Argon2id parameters id (opslimit/memlimit preset)
+ 4 bytes  Argon2id parameters id (1 = INTERACTIVE, 2 = MODERATE)
 24 bytes  secretstream header
 ```
 
-Then each block (header + payload) is sealed as one authenticated chunk, with the final chunk tagged FINAL to detect truncation. A wrong password or tampering gives `BAD_PASSWORD`. The header CRC remains plaintext so format sniffing still works.
+Then each block (`[block header + payload]`) is sealed as `[chunk_len u32 LE][authenticated secretstream chunk]`, with the final chunk tagged `FINAL` to detect truncation (if `block_count == 0`, one empty `FINAL` chunk is sealed). A wrong password or tampering gives `BAD_PASSWORD`. The header CRC remains plaintext so format sniffing still works.
 
 ## 6. `.nzar` (multi-file archive)
 

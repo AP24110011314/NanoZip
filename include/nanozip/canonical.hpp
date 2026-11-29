@@ -30,6 +30,7 @@ public:
     [[nodiscard]] static Result<DecodeTable> build(const CodeLengths& lengths);
 
     [[nodiscard]] Result<std::vector<uint8_t>> decode(BitReader& reader, uint64_t orig_size) const;
+    [[nodiscard]] Result<uint8_t> decode_one(BitReader& reader) const;
 
     [[nodiscard]] uint16_t unique_symbols() const noexcept { return unique_symbols_; }
     [[nodiscard]] uint8_t max_length() const noexcept { return max_length_; }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "nanozip/crypto.hpp"
 #include "nanozip/errors.hpp"
 #include "nanozip/stats.hpp"
 
@@ -85,6 +86,8 @@ struct CompressOptions {
     bool include_metadata = false;
     std::string filename;
     int64_t mtime = 0;
+    std::string password;
+    KdfPreset kdf_preset = KdfPreset::Interactive;
     ProgressCallback on_progress;
     std::atomic<bool>* cancel = nullptr;
 };
@@ -93,6 +96,7 @@ struct DecompressOptions {
     uint64_t max_output_bytes = 4ULL * 1024ULL * 1024ULL * 1024ULL;  // 4 GiB
     uint32_t max_block_bytes = 64U * 1024U * 1024U;                  // 64 MiB
     uint32_t threads = 0;  // 0 = auto (hardware_concurrency)
+    std::string password;
     ProgressCallback on_progress;
     std::atomic<bool>* cancel = nullptr;
 };

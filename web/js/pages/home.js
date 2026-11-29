@@ -39,6 +39,9 @@ const els = {
   algoSelect: document.getElementById("algo-select"),
   blockKbInput: document.getElementById("block-kb-input"),
   rleCheckbox: document.getElementById("rle-checkbox"),
+  passwordInput: document.getElementById("password-input"),
+  decompressPasswordRow: document.getElementById("decompress-password-row"),
+  decompressPasswordInput: document.getElementById("decompress-password-input"),
   estimateBanner: document.getElementById("estimate-banner"),
   actionBtn: document.getElementById("action-btn"),
   configHint: document.getElementById("config-hint"),
@@ -133,6 +136,9 @@ function setMode(nextMode) {
   els.fileSection.classList.toggle("hidden", mode === "text");
   els.textSection.classList.toggle("hidden", mode !== "text");
   els.optionsPanel.classList.toggle("hidden", mode === "decompress");
+  if (els.decompressPasswordRow) {
+    els.decompressPasswordRow.classList.toggle("hidden", mode !== "decompress" || isNzarSelected());
+  }
   els.archiveCard.classList.add("hidden");
   els.estimateBanner.classList.add("hidden");
   clearError();
@@ -316,6 +322,11 @@ async function runJob() {
     fd.append("algo", els.algoSelect.value);
     fd.append("blockKB", els.blockKbInput.value || "1024");
     fd.append("rle", els.rleCheckbox && els.rleCheckbox.checked ? "true" : "false");
+    if (els.passwordInput && els.passwordInput.value) {
+      fd.append("password", els.passwordInput.value);
+    }
+  } else if (els.decompressPasswordInput && els.decompressPasswordInput.value) {
+    fd.append("password", els.decompressPasswordInput.value);
   }
 
   els.actionBtn.disabled = true;
@@ -378,6 +389,9 @@ setupDropzone({
     els.archiveCard.classList.add("hidden");
     clearError();
     updateActionEnabled();
+    if (els.decompressPasswordRow) {
+      els.decompressPasswordRow.classList.toggle("hidden", mode !== "decompress" || isNzarSelected());
+    }
     if (isNzarSelected()) {
       void inspectNzarFile(files[0]);
     } else {
@@ -418,6 +432,11 @@ els.verifyResultBtn.addEventListener("click", async () => {
     const blob = await dlRes.blob();
     const fd = new FormData();
     fd.append("file", blob, "output.nzip");
+    if (mode !== "decompress" && els.passwordInput && els.passwordInput.value) {
+      fd.append("password", els.passwordInput.value);
+    } else if (mode === "decompress" && els.decompressPasswordInput && els.decompressPasswordInput.value) {
+      fd.append("password", els.decompressPasswordInput.value);
+    }
     const v = await verifyArchive(fd);
     els.verifyBadge.textContent = `Verified OK — ${v.blocks} block(s), CRC-32: 0x${v.crc}`;
     els.verifyBadge.classList.remove("hidden");

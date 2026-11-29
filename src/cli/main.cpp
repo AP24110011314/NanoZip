@@ -13,15 +13,16 @@ void print_help() {
     std::cout << "NanoZip " << nanozip::version() << " - Small files. Zero loss.\n\n"
               << "Usage:\n"
               << "  nanozip                                      Start interactive menu\n"
-              << "  nanozip compress <in|dir|-> [-o out] [--algo huffman|stored] [--block-size KB] [--threads N] [--rle] [--no-metadata]\n"
-              << "  nanozip decompress <in.nzip|-> [-o out|-] [--threads N] [--max-size MB]\n"
+              << "  nanozip compress <in|dir|-> [-o out] [--algo huffman|lz77h|auto|stored] [--block-size KB] [--threads N] [--rle] [--no-metadata] [--password PW] [--kdf interactive|moderate]\n"
+              << "  nanozip decompress <in.nzip|-> [-o out|-] [--threads N] [--max-size MB] [--password PW]\n"
               << "  nanozip list <archive.nzar>\n"
               << "  nanozip extract <archive.nzar> [-o dest_dir] [--only <path>] [--on-conflict overwrite|skip|rename]\n"
               << "  nanozip stats <file.nzip | file>\n"
               << "  nanozip codes <file> [--format table|json|csv]\n"
               << "  nanozip tree <file>\n"
-              << "  nanozip verify <file.nzip>\n"
+              << "  nanozip verify <file.nzip> [--password PW]\n"
               << "  nanozip bench <file>\n"
+              << "  nanozip adaptive <file>\n"
               << "  nanozip serve [--port 8080] [--host 127.0.0.1] [--max-upload MB] [--block-size KB] [--threads N] [--home DIR] [--log info]\n"
               << "  nanozip --version | --help\n";
 }
@@ -77,6 +78,8 @@ int main(int argc, char** argv) {
         uint32_t threads = 0;
         bool rle = false;
         bool metadata = true;
+        std::string password;
+        nanozip::KdfPreset kdf_preset = nanozip::KdfPreset::Interactive;
 
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -100,6 +103,18 @@ int main(int argc, char** argv) {
                 metadata = true;
             } else if (arg == "--no-metadata") {
                 metadata = false;
+            } else if ((arg == "--password" || arg == "-p") && i + 1 < argc) {
+                password = argv[++i];
+            } else if (arg == "--kdf" && i + 1 < argc) {
+                const std::string k = argv[++i];
+                if (k == "moderate") {
+                    kdf_preset = nanozip::KdfPreset::Moderate;
+                } else if (k == "interactive") {
+                    kdf_preset = nanozip::KdfPreset::Interactive;
+                } else {
+                    std::cerr << "Invalid --kdf preset (expected interactive or moderate)\n";
+                    return 2;
+                }
             } else if (arg != "-" && !arg.empty() && arg[0] == '-') {
                 std::cerr << "Unknown option for compress: " << arg << '\n';
                 return 2;
@@ -112,9 +127,13 @@ int main(int argc, char** argv) {
         }
         if (input.empty()) {
             std::cerr << "Usage: nanozip compress <input|dir|-> [-o out]\n";
+            nanozip::secure_zero(password);
             return 2;
         }
-        return nanozip::cli::cmd_compress(input, output, algo, block_kb, threads, rle, metadata);
+        const int rc = nanozip::cli::cmd_compress(input, output, algo, block_kb, threads, rle,
+                                                  metadata, password, kdf_preset);
+        nanozip::secure_zero(password);
+        return rc;
     }
 
     if (cmd == "decompress") {
@@ -122,6 +141,7 @@ int main(int argc, char** argv) {
         std::string output;
         uint32_t threads = 0;
         uint32_t max_mb = 0;
+        std::string password;
 
         for (int i = 2; i < argc; ++i) {
             const std::string arg = argv[i];
@@ -137,6 +157,8 @@ int main(int argc, char** argv) {
                     std::cerr << "Invalid --max-size value\n";
                     return 2;
                 }
+            } else if ((arg == "--password" || arg == "-p") && i + 1 < argc) {
+                password = argv[++i];
             } else if (arg != "-" && !arg.empty() && arg[0] == '-') {
                 std::cerr << "Unknown option for decompress: " << arg << '\n';
                 return 2;
@@ -149,9 +171,12 @@ int main(int argc, char** argv) {
         }
         if (input.empty()) {
             std::cerr << "Usage: nanozip decompress <input.nzip|-> [-o out|-]\n";
+            nanozip::secure_zero(password);
             return 2;
         }
-        return nanozip::cli::cmd_decompress(input, output, threads, max_mb);
+        const int rc = nanozip::cli::cmd_decompress(input, output, threads, max_mb, password);
+        nanozip::secure_zero(password);
+        return rc;
     }
 
     if (cmd == "stats") {
@@ -202,11 +227,28 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "verify") {
-        if (argc < 3) {
-            std::cerr << "Usage: nanozip verify <input.nzip>\n";
+        std::string input;
+        std::string password;
+        for (int i = 2; i < argc; ++i) {
+            const std::string arg = argv[i];
+            if ((arg == "--password" || arg == "-p") && i + 1 < argc) {
+                password = argv[++i];
+            } else if (!arg.empty() && arg[0] == '-' && arg != "-") {
+                std::cerr << "Unknown option for verify: " << arg << '\n';
+                nanozip::secure_zero(password);
+                return 2;
+            } else if (input.empty()) {
+                input = arg;
+            }
+        }
+        if (input.empty()) {
+            std::cerr << "Usage: nanozip verify <input.nzip> [--password PW]\n";
+            nanozip::secure_zero(password);
             return 2;
         }
-        return nanozip::cli::cmd_verify(argv[2]);
+        const int rc = nanozip::cli::cmd_verify(input, password);
+        nanozip::secure_zero(password);
+        return rc;
     }
 
     if (cmd == "bench") {
@@ -215,6 +257,14 @@ int main(int argc, char** argv) {
             return 2;
         }
         return nanozip::cli::cmd_bench(argv[2]);
+    }
+
+    if (cmd == "adaptive") {
+        if (argc < 3) {
+            std::cerr << "Usage: nanozip adaptive <input>\n";
+            return 2;
+        }
+        return nanozip::cli::cmd_adaptive(argv[2]);
     }
 
     if (cmd == "list") {

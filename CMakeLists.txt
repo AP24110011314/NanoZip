@@ -11,6 +11,25 @@ option(NANOZIP_BUILD_TESTS "Build NanoZip unit and integration tests" ON)
 option(NANOZIP_WERROR "Treat compiler warnings as errors" OFF)
 
 find_package(Threads REQUIRED)
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    if(EXISTS "/opt/homebrew/lib/pkgconfig")
+        set(ENV{PKG_CONFIG_PATH} "/opt/homebrew/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+    endif()
+    pkg_check_modules(SODIUM QUIET IMPORTED_TARGET libsodium)
+endif()
+if(NOT SODIUM_FOUND)
+    find_path(SODIUM_INCLUDE_DIR sodium.h HINTS /opt/homebrew/include /usr/local/include)
+    find_library(SODIUM_LIBRARY sodium HINTS /opt/homebrew/lib /usr/local/lib)
+    if(SODIUM_INCLUDE_DIR AND SODIUM_LIBRARY)
+        add_library(PkgConfig::SODIUM UNKNOWN IMPORTED)
+        set_target_properties(PkgConfig::SODIUM PROPERTIES
+            IMPORTED_LOCATION "${SODIUM_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${SODIUM_INCLUDE_DIR}"
+        )
+        set(SODIUM_FOUND TRUE)
+    endif()
+endif()
 
 add_library(nanozip_warnings INTERFACE)
 target_compile_options(nanozip_warnings INTERFACE
@@ -43,8 +62,10 @@ add_library(nanozip_core STATIC
     src/core/codec.cpp
     src/core/container.cpp
     src/core/crc32.cpp
+    src/core/crypto.cpp
     src/core/errors.cpp
     src/core/huffman.cpp
+    src/core/lz77h.cpp
     src/core/rle.cpp
     src/core/sha256.cpp
     src/core/stats.cpp
@@ -62,6 +83,10 @@ target_link_libraries(nanozip_core
     PRIVATE
         nanozip_warnings
 )
+if(SODIUM_FOUND)
+    target_compile_definitions(nanozip_core PUBLIC NANOZIP_HAS_SODIUM=1)
+    target_link_libraries(nanozip_core PUBLIC PkgConfig::SODIUM)
+endif()
 
 # Server / service layer library (depends on nanozip_core, never vice-versa)
 add_library(nanozip_server STATIC
@@ -135,6 +160,7 @@ if(NANOZIP_BUILD_TESTS)
         tests/unit/test_bitio.cpp
         tests/unit/test_huffman.cpp
         tests/unit/test_container.cpp
+        tests/unit/test_phase7.cpp
         tests/unit/test_scalability.cpp
         tests/unit/test_sha256.cpp
         tests/fuzz/test_container_fuzz.cpp

@@ -183,5 +183,45 @@ TEST_CASE("CLI compress, verify, stats, decompress, codes, and tree end-to-end",
     ss_fx << fx.rdbuf();
     REQUIRE(ss_fx.str() == std::string(500, 'R'));
 
+    // Phase 7: lz77h, auto, password encryption, wrong password rejection, and adaptive demo
+    const fs::path enc_out = dir / "enc.nzip";
+    const fs::path enc_rest = dir / "enc_restored.txt";
+    const auto p7_comp =
+        run_cli("compress " + shell_quote(english_src.string()) + " -o " +
+                shell_quote(enc_out.string()) + " --algo lz77h --password " +
+                shell_quote("cli-pass-7"));
+    REQUIRE(p7_comp.exit_code == 0);
+    REQUIRE(p7_comp.stdout_str.find("Encrypted       : yes") != std::string::npos);
+
+    const auto p7_bad_dec =
+        run_cli("decompress " + shell_quote(enc_out.string()) + " -o " +
+                shell_quote(enc_rest.string()) + " --password wrong");
+    REQUIRE(p7_bad_dec.exit_code != 0);
+    REQUIRE(p7_bad_dec.stdout_str.find("BAD_PASSWORD") != std::string::npos);
+
+    const auto p7_good_ver =
+        run_cli("verify " + shell_quote(enc_out.string()) + " --password " +
+                shell_quote("cli-pass-7"));
+    REQUIRE(p7_good_ver.exit_code == 0);
+    REQUIRE(p7_good_ver.stdout_str.find("OK:") != std::string::npos);
+
+    const auto p7_good_dec =
+        run_cli("decompress " + shell_quote(enc_out.string()) + " -o " +
+                shell_quote(enc_rest.string()) + " --password " + shell_quote("cli-pass-7"));
+    REQUIRE(p7_good_dec.exit_code == 0);
+    std::ifstream f_enc_rest(enc_rest, std::ios::binary);
+    std::ostringstream ss_enc_rest;
+    ss_enc_rest << f_enc_rest.rdbuf();
+    REQUIRE(ss_enc_rest.str() == ss_orig.str());
+
+    const auto p7_auto =
+        run_cli("compress " + shell_quote(english_src.string()) + " -o " +
+                shell_quote((dir / "auto.nzip").string()) + " --algo auto");
+    REQUIRE(p7_auto.exit_code == 0);
+
+    const auto p7_adaptive = run_cli("adaptive " + shell_quote(english_src.string()));
+    REQUIRE(p7_adaptive.exit_code == 0);
+    REQUIRE(p7_adaptive.stdout_str.find("VERIFIED OK") != std::string::npos);
+
     fs::remove_all(dir);
 }

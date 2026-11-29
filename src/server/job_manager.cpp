@@ -247,6 +247,7 @@ void JobManager::enqueue_compress(std::string job_id, fs::path job_dir, std::str
     pool_->submit([this, entry, job_id, input_path = std::move(input_path),
                    output_path = std::move(output_path), options = std::move(options)]() mutable {
         if (entry->cancel_flag.load(std::memory_order_relaxed)) {
+            secure_zero(options.password);
             const Error err{ErrorCode::Cancelled, "Job cancelled before starting", ""};
             finish_job(job_id, JobState::Cancelled, nullptr, &err);
             return;
@@ -260,6 +261,7 @@ void JobManager::enqueue_compress(std::string job_id, fs::path job_dir, std::str
         };
 
         const auto res = Container::compress_file(input_path, output_path, options);
+        secure_zero(options.password);
 
         // Remove raw uploaded input immediately; keep only result file until TTL.
         std::error_code rm_ec;
@@ -300,6 +302,7 @@ void JobManager::enqueue_decompress(std::string job_id, fs::path job_dir, std::s
     pool_->submit([this, entry, job_id, input_path = std::move(input_path),
                    output_path = std::move(output_path), options = std::move(options)]() mutable {
         if (entry->cancel_flag.load(std::memory_order_relaxed)) {
+            secure_zero(options.password);
             const Error err{ErrorCode::Cancelled, "Job cancelled before starting", ""};
             finish_job(job_id, JobState::Cancelled, nullptr, &err);
             return;
@@ -313,6 +316,7 @@ void JobManager::enqueue_decompress(std::string job_id, fs::path job_dir, std::s
         };
 
         const auto res = Container::decompress_file(input_path, output_path, options);
+        secure_zero(options.password);
 
         std::error_code rm_ec;
         fs::remove(input_path, rm_ec);

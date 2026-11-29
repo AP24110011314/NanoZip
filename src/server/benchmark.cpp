@@ -122,10 +122,11 @@ BenchReport BenchmarkRunner::run_on_file(const std::string& input_path) {
     const fs::path nzip_out = work.dir / "out.nzip";
     const fs::path nzip_rest = work.dir / "restored.bin";
 
-    // NanoZip Huffman (1 thread & auto)
-    {
+    // NanoZip Huffman & LZ77+Huffman (1 thread)
+    for (const auto& entry : {std::pair<Algo, const char*>{Algo::Huffman, "nanozip-huffman"},
+                              std::pair<Algo, const char*>{Algo::Lz77h, "nanozip-lz77h"}}) {
         CompressOptions copts;
-        copts.algo = Algo::Huffman;
+        copts.algo = entry.first;
         copts.threads = 1;
         const auto c_res = Container::compress_file(input_path, nzip_out.string(), copts);
         if (c_res.ok()) {
@@ -134,7 +135,7 @@ BenchReport BenchmarkRunner::run_on_file(const std::string& input_path) {
             const auto d_res =
                 Container::decompress_file(nzip_out.string(), nzip_rest.string(), dopts);
             BenchToolResult r;
-            r.tool = "nanozip-huffman";
+            r.tool = entry.second;
             r.size = c_res.value().compressed_size;
             r.compress_ms = c_res.value().duration_ms;
             r.decompress_ms = d_res.ok() ? d_res.value().duration_ms : 0.0;

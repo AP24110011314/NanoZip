@@ -22,6 +22,8 @@ struct Stats {
     uint32_t block_count = 0;
     uint32_t orig_crc32 = 0;
     bool stored_fallback = false;
+    bool encrypted = false;
+    bool rle = false;
 
     bool has_metadata = false;
     std::string filename;

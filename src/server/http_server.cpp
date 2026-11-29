@@ -5,7 +5,9 @@
 #include "nanozip/archive.hpp"
 #include "nanozip/canonical.hpp"
 #include "nanozip/container.hpp"
+#include "nanozip/crypto.hpp"
 #include "nanozip/huffman.hpp"
+#include "nanozip/lz77h.hpp"
 #include "nanozip/nanozip.hpp"
 #include "nanozip/sha256.hpp"
 #include "server/benchmark.hpp"
@@ -156,6 +158,7 @@ json stats_to_json(const Stats& s) {
                 {"bitsPerByte", s.bits_per_byte},
                 {"algo", Stats::algo_name(s.algo, s.stored_fallback)},
                 {"storedFallback", s.stored_fallback},
+                {"encrypted", s.encrypted},
                 {"blocks", s.block_count},
                 {"entropy", s.entropy},
                 {"avgCodeLength", s.avg_code_length},
@@ -750,11 +753,30 @@ void HttpServer::setup_routes() {
                     const uint64_t tbl =
                         (freq.unique_symbols <= 63) ? (1ULL + 2ULL * freq.unique_symbols) : 128ULL;
                     const uint64_t huff_payload = 1ULL + tbl + 4ULL + packed;
-                    if (huff_payload >= sz) {
+                    uint64_t best_payload = huff_payload;
+                    if (algo == "lz77h" || algo == "auto") {
+                        const std::size_t sample_sz = std::min<std::size_t>(sz, 64U * 1024U);
+                        const auto lz_sample = Lz77hCodec::encode_block(ptr, sample_sz);
+                        if (!lz_sample.empty() && lz_sample.size() < sample_sz) {
+                            const uint64_t est_lz =
+                                (sample_sz == sz)
+                                    ? static_cast<uint64_t>(lz_sample.size())
+                                    : static_cast<uint64_t>(
+                                          (static_cast<double>(lz_sample.size()) /
+                                           static_cast<double>(sample_sz)) *
+                                          static_cast<double>(sz));
+                            if (algo == "lz77h" || est_lz < best_payload) {
+                                best_payload = est_lz;
+                            }
+                        } else if (algo == "lz77h") {
+                            best_payload = sz;
+                        }
+                    }
+                    if (best_payload >= sz) {
                         will_use_stored = true;
                         est_size = 36 + 9 + sz;
                     } else {
-                        est_size = 36 + 9 + huff_payload;
+                        est_size = 36 + 9 + best_payload;
                     }
                 }
             }
@@ -829,15 +851,14 @@ void HttpServer::setup_routes() {
         const std::string algo_str = get_str("algo", "auto");
         CompressOptions copts;
         copts.threads = config_.threads;
-        if (algo_str == "auto" || algo_str == "huffman" || algo_str.empty()) {
+        if (algo_str == "auto" || algo_str.empty()) {
+            copts.algo = Algo::Adaptive;
+        } else if (algo_str == "huffman") {
             copts.algo = Algo::Huffman;
         } else if (algo_str == "stored") {
             copts.algo = Algo::Stored;
         } else if (algo_str == "lz77h") {
-            send_error_json(res, 422, ErrorCode::UnsupportedType,
-                            "lz77h compression arrives in Phase 7",
-                            "Use 'huffman' or 'auto' for now.");
-            return;
+            copts.algo = Algo::Lz77h;
         } else {
             send_error_json(res, 400, ErrorCode::UnsupportedType,
                             "Unknown algorithm: " + algo_str);
@@ -845,10 +866,10 @@ void HttpServer::setup_routes() {
         }
 
         copts.rle = parse_bool_field(get_str("rle", "false"));
-        if (!get_str("password", "").empty()) {
-            send_error_json(res, 422, ErrorCode::UnsupportedType,
-                            "Password encryption arrives in Phase 7");
-            return;
+        copts.password = get_str("password", "");
+        const std::string kdf_str = get_str("kdf", "interactive");
+        if (kdf_str == "moderate") {
+            copts.kdf_preset = KdfPreset::Moderate;
         }
 
         const std::string block_str = get_str("blockKB", std::to_string(config_.block_kb));
@@ -928,15 +949,19 @@ void HttpServer::setup_routes() {
                                     std::to_string(config_.max_upload_mb) + " MB");
                 return;
             }
-            if ((req.has_file("password") && !req.get_file_value("password").content.empty()) ||
-                (req.has_param("password") && !req.get_param_value("password").empty())) {
-                send_error_json(res, 422, ErrorCode::UnsupportedType,
-                                "Decryption arrives in Phase 7");
-                return;
+            DecompressOptions dopts;
+            dopts.threads = config_.threads;
+            dopts.max_output_bytes =
+                std::max<uint64_t>(config_.max_upload_bytes() * 4ULL, 512ULL * 1024ULL * 1024ULL);
+            if (req.has_file("password")) {
+                dopts.password = req.get_file_value("password").content;
+            } else if (req.has_param("password")) {
+                dopts.password = req.get_param_value("password");
             }
 
             auto dir_res = jobs_->allocate_job_dir();
             if (!dir_res.ok()) {
+                secure_zero(dopts.password);
                 send_error_json(res, 500, dir_res.error().code, dir_res.error().message);
                 return;
             }
@@ -948,6 +973,7 @@ void HttpServer::setup_routes() {
             {
                 std::ofstream out(in_path, std::ios::binary | std::ios::trunc);
                 if (!out.is_open()) {
+                    secure_zero(dopts.password);
                     std::error_code ec;
                     fs::remove_all(job_dir, ec);
                     send_error_json(res, 500, ErrorCode::WriteError, "Failed staging upload");
@@ -957,11 +983,6 @@ void HttpServer::setup_routes() {
                     out.write(f.content.data(), static_cast<std::streamsize>(f.content.size()));
                 }
             }
-
-            DecompressOptions dopts;
-            dopts.threads = config_.threads;
-            dopts.max_output_bytes =
-                std::max<uint64_t>(config_.max_upload_bytes() * 4ULL, 512ULL * 1024ULL * 1024ULL);
 
             const std::string dl_name = strip_nzip_ext(f.filename);
             jobs_->enqueue_decompress(job_id, job_dir, in_path.string(), out_path.string(), dl_name,
@@ -1204,7 +1225,13 @@ void HttpServer::setup_routes() {
 
         DecompressOptions dopts;
         dopts.threads = config_.threads;
+        if (req.has_file("password")) {
+            dopts.password = req.get_file_value("password").content;
+        } else if (req.has_param("password")) {
+            dopts.password = req.get_param_value("password");
+        }
         const auto v_res = Container::verify_file(tmp_file.string(), dopts);
+        secure_zero(dopts.password);
         std::error_code ec;
         fs::remove_all(job_dir, ec);
 

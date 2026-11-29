@@ -4,7 +4,9 @@
 #include "nanozip/bitio.hpp"
 #include "nanozip/canonical.hpp"
 #include "nanozip/crc32.hpp"
+#include "nanozip/crypto.hpp"
 #include "nanozip/huffman.hpp"
+#include "nanozip/lz77h.hpp"
 #include "nanozip/rle.hpp"
 #include "nanozip/thread_pool.hpp"
 
@@ -17,6 +19,7 @@
 #include <future>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <sys/stat.h>
 #include <thread>
@@ -187,69 +190,133 @@ EncodedBlockOut encode_block(const uint8_t* orig_data, std::size_t orig_len, Alg
         return out;
     }
 
-    // Length-limited Huffman (max 15 bits) for 4-bit dense/sparse tables.
-    const CodeLengths lengths = HuffmanBuilder::build_length_limited(freq, 15);
-    auto codes_res = CanonicalCoder::build_codes(lengths);
-    if (!codes_res.ok()) {
-        build_serialized_block(out, BlockType::Stored, raw_len,
-                               std::vector<uint8_t>(data, data + len));
-        out.weighted_bits = static_cast<double>(len) * 8.0;
-        return out;
-    }
-    const CodeTable& codes = codes_res.value();
+    // Length-limited Huffman (max 15 bits) helper for Huffman / Adaptive modes.
+    auto encode_huffman_path = [&](const uint8_t* buf, std::size_t buf_len, uint32_t buf_raw_len,
+                                   const Frequencies& buf_freq) -> EncodedBlockOut {
+        EncodedBlockOut res;
+        res.orig_len = out.orig_len;
+        res.counts = out.counts;
+        res.block_crc = out.block_crc;
+        if (buf_freq.unique_symbols <= 1) {
+            if (buf_len > 1) {
+                build_serialized_block(res, BlockType::SingleSymbol, buf_raw_len,
+                                       std::vector<uint8_t>{buf[0]});
+                res.weighted_bits = 0.0;
+                return res;
+            }
+            build_serialized_block(res, BlockType::Stored, buf_raw_len,
+                                   std::vector<uint8_t>(buf, buf + buf_len));
+            res.weighted_bits = 8.0;
+            return res;
+        }
+        const CodeLengths lengths = HuffmanBuilder::build_length_limited(buf_freq, 15);
+        auto codes_res = CanonicalCoder::build_codes(lengths);
+        if (!codes_res.ok()) {
+            build_serialized_block(res, BlockType::Stored, buf_raw_len,
+                                   std::vector<uint8_t>(buf, buf + buf_len));
+            res.weighted_bits = static_cast<double>(buf_len) * 8.0;
+            return res;
+        }
+        const CodeTable& codes = codes_res.value();
 
-    BitWriter writer;
-    for (std::size_t i = 0; i < len; ++i) {
-        const CanonicalCode& c = codes[data[i]];
-        writer.write_bits(c.code, c.length);
-    }
-    writer.flush();
+        BitWriter writer;
+        for (std::size_t i = 0; i < buf_len; ++i) {
+            const CanonicalCode& c = codes[buf[i]];
+            writer.write_bits(c.code, c.length);
+        }
+        writer.flush();
 
-    const uint64_t bit_count = writer.bit_count();
-    if (bit_count > std::numeric_limits<uint32_t>::max()) {
-        build_serialized_block(out, BlockType::Stored, raw_len,
-                               std::vector<uint8_t>(data, data + len));
-        out.weighted_bits = static_cast<double>(len) * 8.0;
-        return out;
-    }
+        const uint64_t bit_count = writer.bit_count();
+        if (bit_count > std::numeric_limits<uint32_t>::max()) {
+            build_serialized_block(res, BlockType::Stored, buf_raw_len,
+                                   std::vector<uint8_t>(buf, buf + buf_len));
+            res.weighted_bits = static_cast<double>(buf_len) * 8.0;
+            return res;
+        }
 
-    const std::vector<uint8_t>& packed = writer.bytes();
-    const bool use_sparse = (freq.unique_symbols <= 63);
-    const std::size_t table_bytes = use_sparse ? (1 + 2 * freq.unique_symbols) : 128;
-    const std::size_t huff_payload_len = 1 + table_bytes + 4 + packed.size();
+        const std::vector<uint8_t>& packed = writer.bytes();
+        const bool use_sparse = (buf_freq.unique_symbols <= 63);
+        const std::size_t table_bytes = use_sparse ? (1 + 2 * buf_freq.unique_symbols) : 128;
+        const std::size_t huff_payload_len = 1 + table_bytes + 4 + packed.size();
 
-    if (huff_payload_len >= len) {
-        build_serialized_block(out, BlockType::Stored, raw_len,
-                               std::vector<uint8_t>(data, data + len));
-        out.weighted_bits = static_cast<double>(len) * 8.0;
-        return out;
-    }
+        if (huff_payload_len >= buf_len) {
+            build_serialized_block(res, BlockType::Stored, buf_raw_len,
+                                   std::vector<uint8_t>(buf, buf + buf_len));
+            res.weighted_bits = static_cast<double>(buf_len) * 8.0;
+            return res;
+        }
 
-    std::vector<uint8_t> payload;
-    payload.reserve(huff_payload_len);
-    payload.push_back(use_sparse ? 1U : 0U);
+        std::vector<uint8_t> payload;
+        payload.reserve(huff_payload_len);
+        payload.push_back(use_sparse ? 1U : 0U);
 
-    if (use_sparse) {
-        payload.push_back(static_cast<uint8_t>(freq.unique_symbols - 1));
-        for (uint16_t sym = 0; sym < 256; ++sym) {
-            if (lengths[sym] > 0) {
-                payload.push_back(static_cast<uint8_t>(sym));
-                payload.push_back(lengths[sym]);
+        if (use_sparse) {
+            payload.push_back(static_cast<uint8_t>(buf_freq.unique_symbols - 1));
+            for (uint16_t sym = 0; sym < 256; ++sym) {
+                if (lengths[sym] > 0) {
+                    payload.push_back(static_cast<uint8_t>(sym));
+                    payload.push_back(lengths[sym]);
+                }
+            }
+        } else {
+            for (std::size_t i = 0; i < 128; ++i) {
+                const uint8_t hi = lengths[2 * i];
+                const uint8_t lo = lengths[2 * i + 1];
+                payload.push_back(static_cast<uint8_t>((hi << 4U) | (lo & 0x0FU)));
             }
         }
-    } else {
-        for (std::size_t i = 0; i < 128; ++i) {
-            const uint8_t hi = lengths[2 * i];
-            const uint8_t lo = lengths[2 * i + 1];
-            payload.push_back(static_cast<uint8_t>((hi << 4U) | (lo & 0x0FU)));
+
+        put_u32_le(payload, static_cast<uint32_t>(bit_count));
+        payload.insert(payload.end(), packed.begin(), packed.end());
+        build_serialized_block(res, BlockType::Huffman, buf_raw_len, payload);
+        res.weighted_bits = static_cast<double>(bit_count);
+        return res;
+    };
+
+    auto encode_lz77h_path = [&](const uint8_t* buf, std::size_t buf_len,
+                                 uint32_t buf_raw_len) -> EncodedBlockOut {
+        EncodedBlockOut res;
+        res.orig_len = out.orig_len;
+        res.counts = out.counts;
+        res.block_crc = out.block_crc;
+        std::vector<uint8_t> payload = Lz77hCodec::encode_block(buf, buf_len);
+        if (!payload.empty() && payload.size() < buf_len) {
+            build_serialized_block(res, BlockType::Lz77h, buf_raw_len, payload);
+            res.weighted_bits = static_cast<double>(payload.size()) * 8.0;
+            return res;
         }
+        build_serialized_block(res, BlockType::Stored, buf_raw_len,
+                               std::vector<uint8_t>(buf, buf + buf_len));
+        res.weighted_bits = static_cast<double>(buf_len) * 8.0;
+        return res;
+    };
+
+    if (algo == Algo::Lz77h) {
+        return encode_lz77h_path(data, len, raw_len);
     }
 
-    put_u32_le(payload, static_cast<uint32_t>(bit_count));
-    payload.insert(payload.end(), packed.begin(), packed.end());
-    build_serialized_block(out, BlockType::Huffman, raw_len, payload);
-    out.weighted_bits = static_cast<double>(bit_count);
-    return out;
+    if (algo == Algo::Adaptive) {
+        constexpr std::size_t kSampleCap = 64U * 1024U;
+        if (len <= kSampleCap) {
+            EncodedBlockOut h_out = encode_huffman_path(data, len, raw_len, freq);
+            EncodedBlockOut l_out = encode_lz77h_path(data, len, raw_len);
+            if (l_out.serialized.size() < h_out.serialized.size()) {
+                return l_out;
+            }
+            return h_out;
+        }
+        const Frequencies sample_freq = Analyzer::analyze(data, kSampleCap);
+        const EncodedBlockOut h_sample =
+            encode_huffman_path(data, kSampleCap, static_cast<uint32_t>(kSampleCap), sample_freq);
+        const EncodedBlockOut l_sample =
+            encode_lz77h_path(data, kSampleCap, static_cast<uint32_t>(kSampleCap));
+        if (l_sample.serialized.size() < h_sample.serialized.size()) {
+            return encode_lz77h_path(data, len, raw_len);
+        }
+        return encode_huffman_path(data, len, raw_len, freq);
+    }
+
+    return encode_huffman_path(data, len, raw_len, freq);
 }
 
 // Combine two sequential CRC-32 values: crc(A || B) given crc(A), crc(B), len(B).
@@ -422,18 +489,12 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, bool has_known_si
         }
     }
 
-    if ((h.flags & kFlagEncrypted) != 0) {
-        return Result<NzipHeader>::failure(ErrorCode::UnsupportedType,
-                                           "Encrypted .nzip files require Phase 7 support");
-    }
     if (h.algo > static_cast<uint8_t>(Algo::Adaptive)) {
         return Result<NzipHeader>::failure(ErrorCode::HeaderCorrupt, "Unknown algorithm id");
     }
-    if (h.algo == static_cast<uint8_t>(Algo::Lz77h) ||
-        h.algo == static_cast<uint8_t>(Algo::Adaptive)) {
-        return Result<NzipHeader>::failure(ErrorCode::UnsupportedType,
-                                           "Algorithm not yet supported in this version");
-    }
+
+    const bool encrypted = (h.flags & kFlagEncrypted) != 0;
+    const uint64_t enc_header_bytes = encrypted ? EncryptionHeader::kSerializedBytes : 0ULL;
 
     if (h.orig_size > options.max_output_bytes) {
         return Result<NzipHeader>::failure(
@@ -447,6 +508,16 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, bool has_known_si
         if (h.block_count != 0) {
             return Result<NzipHeader>::failure(ErrorCode::HeaderCorrupt,
                                                "Empty file must have zero blocks");
+        }
+        if (has_known_size) {
+            const uint64_t consumed = header_bytes.size() + Container::kHeaderCrcBytes;
+            const uint64_t min_tail =
+                enc_header_bytes + (encrypted ? (4ULL + CryptoStreamWriter::kAuthTagBytes) : 0ULL) +
+                Container::kFooterBytes;
+            if (file_size < consumed + min_tail) {
+                return Result<NzipHeader>::failure(ErrorCode::Truncated,
+                                                   "Empty file truncated before footer");
+            }
         }
     } else {
         if (h.block_size == 0) {
@@ -472,9 +543,12 @@ Result<NzipHeader> parse_and_validate_header(std::istream& in, bool has_known_si
         if (has_known_size) {
             const uint64_t consumed = header_bytes.size() + Container::kHeaderCrcBytes;
             const uint64_t remaining = (file_size > consumed) ? (file_size - consumed) : 0ULL;
-            if (remaining < Container::kFooterBytes ||
-                static_cast<uint64_t>(h.block_count) * Container::kBlockHeaderBytes >
-                    remaining - Container::kFooterBytes) {
+            const uint64_t min_per_block =
+                encrypted ? (4ULL + Container::kBlockHeaderBytes + CryptoStreamWriter::kAuthTagBytes)
+                          : Container::kBlockHeaderBytes;
+            if (remaining < enc_header_bytes + Container::kFooterBytes ||
+                static_cast<uint64_t>(h.block_count) * min_per_block >
+                    remaining - enc_header_bytes - Container::kFooterBytes) {
                 return Result<NzipHeader>::failure(ErrorCode::Truncated,
                                                    "File truncated before declared block headers");
             }
@@ -608,8 +682,11 @@ Result<DecodedBlockOut> decode_block_payload(uint8_t block_type, uint32_t raw_le
     }
 
     if (block_type == static_cast<uint8_t>(BlockType::Lz77h)) {
-        return Result<DecodedBlockOut>::failure(ErrorCode::UnsupportedType,
-                                                "lz77h block type requires Phase 7");
+        auto decoded = Lz77hCodec::decode_block(payload.data(), payload.size(), raw_len);
+        if (!decoded.ok()) {
+            return Result<DecodedBlockOut>::failure(decoded.error());
+        }
+        return finalize_block(std::move(decoded.value()));
     }
 
     return Result<DecodedBlockOut>::failure(ErrorCode::DataCorrupt, "Unknown block type");
@@ -626,6 +703,70 @@ Result<Stats> decode_stream(std::istream& in, bool has_known_size, uint64_t file
         return Result<Stats>::failure(hdr_res.error());
     }
     const NzipHeader& h = hdr_res.value();
+    const bool encrypted = (h.flags & kFlagEncrypted) != 0;
+
+    uint64_t compressed_bytes_read = 0;  // tracks payload bytes when !has_known_size
+    if (has_known_size) {
+        const std::streamoff pos = in.tellg();
+        if (pos >= 0) {
+            compressed_bytes_read = static_cast<uint64_t>(pos);
+        }
+    }
+
+    CryptoStreamReader enc_reader;
+    if (encrypted) {
+        std::array<uint8_t, EncryptionHeader::kSerializedBytes> enc_hdr_buf{};
+        if (!in.read(reinterpret_cast<char*>(enc_hdr_buf.data()), enc_hdr_buf.size())) {
+            return Result<Stats>::failure(ErrorCode::Truncated, "Truncated encryption header");
+        }
+        compressed_bytes_read += EncryptionHeader::kSerializedBytes;
+
+        auto enc_hdr_res = EncryptionHeader::deserialize(enc_hdr_buf.data(), enc_hdr_buf.size());
+        if (!enc_hdr_res.ok()) {
+            return Result<Stats>::failure(enc_hdr_res.error());
+        }
+        auto init_res = enc_reader.init(options.password, enc_hdr_res.value());
+        if (!init_res.ok()) {
+            return Result<Stats>::failure(init_res.error());
+        }
+
+        if (h.block_count == 0) {
+            uint8_t len_buf[4]{};
+            if (!in.read(reinterpret_cast<char*>(len_buf), 4)) {
+                return Result<Stats>::failure(ErrorCode::Truncated,
+                                              "Truncated encrypted empty chunk");
+            }
+            const uint32_t chunk_len = get_u32_le(len_buf);
+            if (chunk_len > 4096U) {
+                return Result<Stats>::failure(ErrorCode::SizeLimit,
+                                              "Encrypted empty chunk exceeds safety limit");
+            }
+            if (has_known_size) {
+                const std::streamoff cur_pos = in.tellg();
+                if (cur_pos < 0 ||
+                    static_cast<uint64_t>(cur_pos) + chunk_len + Container::kFooterBytes >
+                        file_size) {
+                    return Result<Stats>::failure(ErrorCode::Truncated,
+                                                  "File truncated inside encrypted empty chunk");
+                }
+            }
+            std::vector<uint8_t> cipher_buf(chunk_len);
+            if (chunk_len > 0 &&
+                !in.read(reinterpret_cast<char*>(cipher_buf.data()), chunk_len)) {
+                return Result<Stats>::failure(ErrorCode::Truncated,
+                                              "Failed reading encrypted empty chunk");
+            }
+            auto open_res = enc_reader.open_chunk(cipher_buf, true);
+            if (!open_res.ok()) {
+                return Result<Stats>::failure(open_res.error());
+            }
+            if (!open_res.value().empty()) {
+                return Result<Stats>::failure(ErrorCode::DataCorrupt,
+                                              "Encrypted empty chunk is non-empty");
+            }
+            compressed_bytes_read += 4ULL + chunk_len;
+        }
+    }
 
     const uint32_t threads = resolve_threads(options.threads);
     const std::size_t max_in_flight =
@@ -634,14 +775,6 @@ Result<Stats> decode_stream(std::istream& in, bool has_known_size, uint64_t file
     std::unique_ptr<ThreadPool> pool;
     if (max_in_flight > 1) {
         pool = std::make_unique<ThreadPool>(threads);
-    }
-
-    uint64_t compressed_bytes_read = 0;  // tracks payload bytes when !has_known_size
-    if (has_known_size) {
-        const std::streamoff pos = in.tellg();
-        if (pos >= 0) {
-            compressed_bytes_read = static_cast<uint64_t>(pos);
-        }
     }
 
     uint64_t total_scheduled = 0;
@@ -673,72 +806,137 @@ Result<Stats> decode_stream(std::istream& in, bool has_known_size, uint64_t file
         return Result<void>::success();
     };
 
+    auto drain_in_flight = [&in_flight]() {
+        while (!in_flight.empty()) {
+            in_flight.front().wait();
+            in_flight.pop_front();
+        }
+    };
+
     for (uint32_t b = 0; b < h.block_count; ++b) {
         if (is_cancelled(options.cancel)) {
-            while (!in_flight.empty()) {
-                in_flight.front().wait();
-                in_flight.pop_front();
-            }
+            drain_in_flight();
             return Result<Stats>::failure(ErrorCode::Cancelled, "Operation cancelled");
         }
 
-        uint8_t bh[Container::kBlockHeaderBytes]{};
-        if (!in.read(reinterpret_cast<char*>(bh), Container::kBlockHeaderBytes)) {
-            while (!in_flight.empty()) {
-                in_flight.front().wait();
-                in_flight.pop_front();
-            }
-            return Result<Stats>::failure(ErrorCode::Truncated, "Truncated block header");
-        }
-        const uint8_t btype = bh[0];
-        const uint32_t raw_len = get_u32_le(bh + 1);
-        const uint32_t payload_len = get_u32_le(bh + 5);
+        uint8_t btype = 0;
+        uint32_t raw_len = 0;
+        uint32_t payload_len = 0;
+        std::vector<uint8_t> payload_buf;
 
         const bool use_rle = (h.flags & kFlagRle) != 0;
         const uint64_t rle_raw_limit =
             static_cast<uint64_t>(h.block_size) + (static_cast<uint64_t>(h.block_size) / 128ULL) + 16ULL;
 
-        if (raw_len == 0 || raw_len > options.max_block_bytes ||
-            (!use_rle && (raw_len > h.block_size || raw_len > h.orig_size - total_scheduled)) ||
-            (use_rle && raw_len > rle_raw_limit)) {
-            while (!in_flight.empty()) {
-                in_flight.front().wait();
-                in_flight.pop_front();
+        auto validate_block_dims = [&](uint32_t rl, uint32_t pl) -> Result<void> {
+            if (rl == 0 || rl > options.max_block_bytes ||
+                (!use_rle && (rl > h.block_size || rl > h.orig_size - total_scheduled)) ||
+                (use_rle && rl > rle_raw_limit)) {
+                return Result<void>::failure(ErrorCode::DataCorrupt, "Invalid block raw_len");
             }
-            return Result<Stats>::failure(ErrorCode::DataCorrupt, "Invalid block raw_len");
-        }
-        if (payload_len > options.max_block_bytes + 512U) {
-            while (!in_flight.empty()) {
-                in_flight.front().wait();
-                in_flight.pop_front();
+            if (pl > options.max_block_bytes + 512U) {
+                return Result<void>::failure(ErrorCode::SizeLimit,
+                                             "Block payload exceeds safety limit");
             }
-            return Result<Stats>::failure(ErrorCode::SizeLimit,
-                                          "Block payload exceeds safety limit");
-        }
+            return Result<void>::success();
+        };
 
-        if (has_known_size) {
-            const std::streamoff cur_pos = in.tellg();
-            if (cur_pos < 0 ||
-                static_cast<uint64_t>(cur_pos) + payload_len + Container::kFooterBytes > file_size) {
-                while (!in_flight.empty()) {
-                    in_flight.front().wait();
-                    in_flight.pop_front();
+        if (encrypted) {
+            uint8_t len_buf[4]{};
+            if (!in.read(reinterpret_cast<char*>(len_buf), 4)) {
+                drain_in_flight();
+                return Result<Stats>::failure(ErrorCode::Truncated,
+                                              "Truncated encrypted chunk length");
+            }
+            const uint32_t chunk_len = get_u32_le(len_buf);
+            if (chunk_len > options.max_block_bytes + 4096U) {
+                drain_in_flight();
+                return Result<Stats>::failure(ErrorCode::SizeLimit,
+                                              "Encrypted chunk exceeds safety limit");
+            }
+            if (has_known_size) {
+                const std::streamoff cur_pos = in.tellg();
+                if (cur_pos < 0 ||
+                    static_cast<uint64_t>(cur_pos) + chunk_len + Container::kFooterBytes >
+                        file_size) {
+                    drain_in_flight();
+                    return Result<Stats>::failure(ErrorCode::Truncated,
+                                                  "File truncated inside encrypted block");
                 }
-                return Result<Stats>::failure(ErrorCode::Truncated, "File truncated inside block");
             }
-        }
+            std::vector<uint8_t> cipher_buf(chunk_len);
+            if (chunk_len > 0 &&
+                !in.read(reinterpret_cast<char*>(cipher_buf.data()), chunk_len)) {
+                drain_in_flight();
+                return Result<Stats>::failure(ErrorCode::Truncated,
+                                              "Failed reading encrypted block");
+            }
+            const bool is_final = (b + 1 == h.block_count);
+            auto plain_res = enc_reader.open_chunk(cipher_buf, is_final);
+            if (!plain_res.ok()) {
+                drain_in_flight();
+                return Result<Stats>::failure(plain_res.error());
+            }
+            const std::vector<uint8_t>& plain_blk = plain_res.value();
+            if (plain_blk.size() < Container::kBlockHeaderBytes) {
+                drain_in_flight();
+                return Result<Stats>::failure(ErrorCode::DataCorrupt,
+                                              "Decrypted block shorter than block header");
+            }
+            btype = plain_blk[0];
+            raw_len = get_u32_le(plain_blk.data() + 1);
+            payload_len = get_u32_le(plain_blk.data() + 5);
+            if (Container::kBlockHeaderBytes + static_cast<uint64_t>(payload_len) !=
+                plain_blk.size()) {
+                drain_in_flight();
+                return Result<Stats>::failure(ErrorCode::DataCorrupt,
+                                              "Decrypted block payload length mismatch");
+            }
+            auto dim_res = validate_block_dims(raw_len, payload_len);
+            if (!dim_res.ok()) {
+                drain_in_flight();
+                return Result<Stats>::failure(dim_res.error());
+            }
+            payload_buf.assign(plain_blk.begin() + Container::kBlockHeaderBytes, plain_blk.end());
+            compressed_bytes_read += 4ULL + chunk_len;
+        } else {
+            uint8_t bh[Container::kBlockHeaderBytes]{};
+            if (!in.read(reinterpret_cast<char*>(bh), Container::kBlockHeaderBytes)) {
+                drain_in_flight();
+                return Result<Stats>::failure(ErrorCode::Truncated, "Truncated block header");
+            }
+            btype = bh[0];
+            raw_len = get_u32_le(bh + 1);
+            payload_len = get_u32_le(bh + 5);
 
-        std::vector<uint8_t> payload_buf(payload_len);
-        if (payload_len > 0 && !in.read(reinterpret_cast<char*>(payload_buf.data()), payload_len)) {
-            while (!in_flight.empty()) {
-                in_flight.front().wait();
-                in_flight.pop_front();
+            auto dim_res = validate_block_dims(raw_len, payload_len);
+            if (!dim_res.ok()) {
+                drain_in_flight();
+                return Result<Stats>::failure(dim_res.error());
             }
-            return Result<Stats>::failure(ErrorCode::Truncated, "Failed reading block payload");
+
+            if (has_known_size) {
+                const std::streamoff cur_pos = in.tellg();
+                if (cur_pos < 0 ||
+                    static_cast<uint64_t>(cur_pos) + payload_len + Container::kFooterBytes >
+                        file_size) {
+                    drain_in_flight();
+                    return Result<Stats>::failure(ErrorCode::Truncated,
+                                                  "File truncated inside block");
+                }
+            }
+
+            payload_buf.resize(payload_len);
+            if (payload_len > 0 &&
+                !in.read(reinterpret_cast<char*>(payload_buf.data()), payload_len)) {
+                drain_in_flight();
+                return Result<Stats>::failure(ErrorCode::Truncated,
+                                              "Failed reading block payload");
+            }
+            compressed_bytes_read += Container::kBlockHeaderBytes + payload_len;
         }
 
         total_scheduled += raw_len;
-        compressed_bytes_read += Container::kBlockHeaderBytes + payload_len;
 
         if (pool) {
             const uint64_t max_rle_out = h.block_size;
@@ -827,6 +1025,8 @@ Result<Stats> decode_stream(std::istream& in, bool has_known_size, uint64_t file
     stats.block_count = h.block_count;
     stats.orig_crc32 = h.orig_crc32;
     stats.stored_fallback = ((h.flags & kFlagAllStored) != 0) || (h.algo == 0);
+    stats.encrypted = (h.flags & kFlagEncrypted) != 0;
+    stats.rle = (h.flags & kFlagRle) != 0;
     stats.has_metadata = h.has_metadata;
     stats.filename = h.filename;
     stats.mtime = h.mtime;
@@ -851,9 +1051,14 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
     const std::size_t max_in_flight =
         (threads <= 1) ? 1 : static_cast<std::size_t>(threads) * 2U;
 
+    const bool encrypted = !options.password.empty();
+
     NzipHeader header;
     header.version = kFormatVersion;
     header.algo = static_cast<uint8_t>(options.algo);
+    if (encrypted) {
+        header.flags |= kFlagEncrypted;
+    }
     if (options.rle) {
         header.flags |= kFlagRle;
     }
@@ -886,6 +1091,25 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
         return Result<Stats>::failure(ErrorCode::WriteError, "Failed writing output header");
     }
 
+    CryptoStreamWriter enc_writer;
+    if (encrypted) {
+        auto enc_init = enc_writer.init(options.password, options.kdf_preset);
+        if (!enc_init.ok()) {
+            out.close();
+            cleanup_tmp();
+            return Result<Stats>::failure(enc_init.error());
+        }
+        const std::vector<uint8_t> enc_hdr_bytes = enc_init.value().serialize();
+        out.write(reinterpret_cast<const char*>(enc_hdr_bytes.data()),
+                  static_cast<std::streamsize>(enc_hdr_bytes.size()));
+        if (!out.good()) {
+            out.close();
+            cleanup_tmp();
+            return Result<Stats>::failure(ErrorCode::WriteError,
+                                          "Failed writing encryption header");
+        }
+    }
+
     std::unique_ptr<ThreadPool> pool;
     if (max_in_flight > 1) {
         pool = std::make_unique<ThreadPool>(threads);
@@ -899,6 +1123,29 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
     double total_coded_bits = 0.0;
 
     std::deque<std::future<EncodedBlockOut>> in_flight;
+    std::optional<std::vector<uint8_t>> pending_plain_chunk;
+
+    auto write_encrypted_chunk = [&](const std::vector<uint8_t>& plain,
+                                     bool is_final) -> Result<void> {
+        auto sealed_res = enc_writer.seal_chunk(plain, is_final);
+        if (!sealed_res.ok()) {
+            return Result<void>::failure(sealed_res.error());
+        }
+        const std::vector<uint8_t>& sealed = sealed_res.value();
+        std::vector<uint8_t> len_bytes;
+        len_bytes.reserve(4);
+        put_u32_le(len_bytes, static_cast<uint32_t>(sealed.size()));
+        out.write(reinterpret_cast<const char*>(len_bytes.data()), 4);
+        if (!sealed.empty()) {
+            out.write(reinterpret_cast<const char*>(sealed.data()),
+                      static_cast<std::streamsize>(sealed.size()));
+        }
+        if (!out.good()) {
+            return Result<void>::failure(ErrorCode::WriteError,
+                                         "Failed writing encrypted block");
+        }
+        return Result<void>::success();
+    };
 
     auto write_completed_block = [&](const EncodedBlockOut& blk) -> Result<void> {
         if (blk.type != BlockType::Stored) {
@@ -908,6 +1155,17 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
         orig_crc = crc32_combine(orig_crc, blk.block_crc, blk.orig_len);
         for (std::size_t s = 0; s < 256; ++s) {
             total_counts[s] += blk.counts[s];
+        }
+
+        if (encrypted) {
+            if (pending_plain_chunk.has_value()) {
+                auto enc_res = write_encrypted_chunk(*pending_plain_chunk, false);
+                if (!enc_res.ok()) {
+                    return enc_res;
+                }
+            }
+            pending_plain_chunk = blk.serialized;
+            return Result<void>::success();
         }
 
         out.write(reinterpret_cast<const char*>(blk.serialized.data()),
@@ -1021,6 +1279,21 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
         }
     }
 
+    if (encrypted) {
+        Result<void> final_enc = Result<void>::success();
+        if (pending_plain_chunk.has_value()) {
+            final_enc = write_encrypted_chunk(*pending_plain_chunk, true);
+            pending_plain_chunk.reset();
+        } else {
+            final_enc = write_encrypted_chunk(std::vector<uint8_t>{}, true);
+        }
+        if (!final_enc.ok()) {
+            out.close();
+            cleanup_tmp();
+            return Result<Stats>::failure(final_enc.error());
+        }
+    }
+
     report_progress(options.on_progress, 98.0, Stage::Writing);
 
     out.write(reinterpret_cast<const char*>(kFooter), Container::kFooterBytes);
@@ -1066,6 +1339,8 @@ Result<Stats> compress_stream_to_file(std::istream& in, uint64_t known_input_siz
     stats.block_count = block_count;
     stats.orig_crc32 = orig_crc;
     stats.stored_fallback = (block_count > 0 && all_stored) || (options.algo == Algo::Stored);
+    stats.encrypted = encrypted;
+    stats.rle = options.rle;
     stats.has_metadata = header.has_metadata;
     stats.filename = header.filename;
     stats.mtime = header.mtime;
@@ -1099,11 +1374,6 @@ std::string Container::sanitize_filename(const std::string& raw_name) {
 Result<Stats> Container::compress_file(const std::string& input_path,
                                        const std::string& output_path,
                                        const CompressOptions& options) {
-    if (options.algo == Algo::Lz77h || options.algo == Algo::Adaptive) {
-        return Result<Stats>::failure(ErrorCode::UnsupportedType,
-                                     "Requested algorithm is not yet supported in this version");
-    }
-
     const bool from_stdin = (input_path == "-");
     const bool to_stdout = (output_path == "-");
 
@@ -1326,6 +1596,8 @@ Result<Stats> Container::inspect_file(const std::string& nzip_path,
     stats.block_count = h.block_count;
     stats.orig_crc32 = h.orig_crc32;
     stats.stored_fallback = ((h.flags & kFlagAllStored) != 0) || (h.algo == 0);
+    stats.encrypted = (h.flags & kFlagEncrypted) != 0;
+    stats.rle = (h.flags & kFlagRle) != 0;
     stats.has_metadata = h.has_metadata;
     stats.filename = h.filename;
     stats.mtime = h.mtime;
@@ -1335,15 +1607,15 @@ Result<Stats> Container::inspect_file(const std::string& nzip_path,
 
 Result<std::vector<uint8_t>> Container::compress_bytes(const std::vector<uint8_t>& raw,
                                                        const CompressOptions& options) {
-    if (options.algo == Algo::Lz77h || options.algo == Algo::Adaptive) {
-        return Result<std::vector<uint8_t>>::failure(
-            ErrorCode::UnsupportedType, "Requested algorithm is not yet supported in this version");
-    }
     const uint32_t block_size = (options.block_size == 0) ? kDefaultBlockSize : options.block_size;
+    const bool encrypted = !options.password.empty();
 
     NzipHeader header;
     header.version = kFormatVersion;
     header.algo = static_cast<uint8_t>(options.algo);
+    if (encrypted) {
+        header.flags |= kFlagEncrypted;
+    }
     if (options.rle) {
         header.flags |= kFlagRle;
     }
@@ -1403,9 +1675,37 @@ Result<std::vector<uint8_t>> Container::compress_bytes(const std::vector<uint8_t
     }
 
     std::vector<uint8_t> out = serialize_header_with_crc(header);
-    out.reserve(out.size() + total_blocks_bytes + kFooterBytes);
-    for (const auto& blk : encoded_blocks) {
-        out.insert(out.end(), blk.serialized.begin(), blk.serialized.end());
+    if (encrypted) {
+        CryptoStreamWriter enc_writer;
+        auto enc_init = enc_writer.init(options.password, options.kdf_preset);
+        if (!enc_init.ok()) {
+            return Result<std::vector<uint8_t>>::failure(enc_init.error());
+        }
+        const std::vector<uint8_t> enc_hdr_bytes = enc_init.value().serialize();
+        out.insert(out.end(), enc_hdr_bytes.begin(), enc_hdr_bytes.end());
+        if (block_count == 0) {
+            auto sealed_res = enc_writer.seal_chunk(std::vector<uint8_t>{}, true);
+            if (!sealed_res.ok()) {
+                return Result<std::vector<uint8_t>>::failure(sealed_res.error());
+            }
+            put_u32_le(out, static_cast<uint32_t>(sealed_res.value().size()));
+            out.insert(out.end(), sealed_res.value().begin(), sealed_res.value().end());
+        } else {
+            for (uint32_t b = 0; b < block_count; ++b) {
+                const bool is_final = (b + 1 == block_count);
+                auto sealed_res = enc_writer.seal_chunk(encoded_blocks[b].serialized, is_final);
+                if (!sealed_res.ok()) {
+                    return Result<std::vector<uint8_t>>::failure(sealed_res.error());
+                }
+                put_u32_le(out, static_cast<uint32_t>(sealed_res.value().size()));
+                out.insert(out.end(), sealed_res.value().begin(), sealed_res.value().end());
+            }
+        }
+    } else {
+        out.reserve(out.size() + total_blocks_bytes + kFooterBytes);
+        for (const auto& blk : encoded_blocks) {
+            out.insert(out.end(), blk.serialized.begin(), blk.serialized.end());
+        }
     }
     out.insert(out.end(), kFooter, kFooter + kFooterBytes);
     return Result<std::vector<uint8_t>>::success(std::move(out));

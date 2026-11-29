@@ -48,7 +48,7 @@ std::string Stats::algo_name(uint8_t algo, bool stored_fallback) {
         case 2:
             return "lz77h";
         case 3:
-            return "adaptive";
+            return "auto";
         default:
             return "unknown";
     }

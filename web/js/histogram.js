@@ -11,7 +11,8 @@ export function renderHistogram(containerEl, frequencies, totalBytes, tooltipEl)
   }
 
   const items = frequencies.slice(0, 32);
-  const width = Math.max(520, items.length * 24 + 48);
+  const minStep = items.length > 10 ? 28 : 34;
+  const width = Math.max(320, items.length * minStep + 48);
   const height = 220;
   const padL = 42;
   const padR = 16;

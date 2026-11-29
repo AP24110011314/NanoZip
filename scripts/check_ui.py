@@ -30,6 +30,8 @@ def main() -> None:
             fail(f"{name} contains external HTTP/HTTPS URL")
         if 'name="color-scheme"' not in text:
             fail(f"{name} missing <meta name=\"color-scheme\">")
+        if 'viewport-fit=cover' not in text:
+            fail(f"{name} missing viewport-fit=cover in viewport meta tag")
         if 'name="theme-color"' not in text:
             fail(f"{name} missing <meta name=\"theme-color\">")
 

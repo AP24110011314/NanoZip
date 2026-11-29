@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#eef2ff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
@@ -31,16 +31,26 @@
         </span>
         <span>NanoZip</span>
       </a>
-      <nav class="nav-links" aria-label="Main navigation">
+      <div class="header-actions">
+        <button id="theme-toggle" class="btn btn-sm" type="button">Dark mode</button>
+        <button id="nav-menu-btn" class="btn btn-sm nav-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="Open navigation menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <nav id="mobile-nav-drawer" class="nav-links" aria-label="Main navigation">
         <a class="nav-link" href="/">Compress</a>
         <a class="nav-link" href="/analyze">Huffman Lab</a>
         <a class="nav-link active" href="/history">History</a>
         <a class="nav-link" href="/benchmark">Benchmark</a>
         <a class="nav-link" href="/learn">Learn</a>
-        <button id="theme-toggle" class="btn btn-sm" type="button">Dark mode</button>
       </nav>
     </div>
   </header>
+  <div id="nav-backdrop" class="nav-backdrop hidden" aria-hidden="true"></div>
 
   <main>
     <section class="hero">
@@ -61,7 +71,7 @@
       </div>
 
       <div class="data-table-wrap">
-        <table class="data-table">
+        <table class="data-table history-table">
           <thead>
             <tr>
               <th data-sort="time">Time</th>

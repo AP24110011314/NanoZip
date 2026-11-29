@@ -59,11 +59,18 @@ cmake --build build-asan && ctest --test-dir build-asan
 # Interactive menu
 ./build/nanozip
 
-# Website
+# Website (localhost only — recommended default)
 ./build/nanozip serve                 # http://127.0.0.1:8080
 ./build/nanozip serve --port 8090     # custom port
 NANOZIP_PORT=8090 ./build/nanozip serve
+
+# Real-device phone/tablet testing on the same Wi-Fi (explicit opt-in)
+ipconfig getifaddr en0                # find your Mac's LAN IP (e.g. 192.168.1.42)
+./build/nanozip serve --host 0.0.0.0 --port 8080
+# Open http://<mac-lan-ip>:8080 on your phone, then Ctrl+C and switch back to 127.0.0.1
 ```
+
+> **Security note (`docs/SECURITY.md`)**: Default binding is strictly `127.0.0.1`. Passing `--host 0.0.0.0` exposes plain HTTP to everyone on your LAN — keep sensitive files and passwords off shared Wi-Fi and stop the LAN server immediately after testing. Never use ports `5000` or `7000`.
 
 Open `http://localhost:8080` in Safari or Chrome.
 

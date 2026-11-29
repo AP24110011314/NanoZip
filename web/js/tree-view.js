@@ -20,7 +20,6 @@ function collapseTree(node, maxLeaves = 24) {
     return node;
   }
 
-  // Keep top (maxLeaves - 1) heaviest leaves and group remaining symbols
   const sorted = [...leaves].sort((a, b) => b.weight - a.weight);
   const keepIds = new Set(sorted.slice(0, maxLeaves - 1).map((l) => l.id));
   const othersWeight = sorted.slice(maxLeaves - 1).reduce((s, l) => s + l.weight, 0);
@@ -64,10 +63,10 @@ export function renderHuffmanTree(containerEl, rawTree, options = {}) {
     return null;
   }
 
-  const tree = collapseTree(rawTree, options.maxLeaves || 24);
+  const defaultMax = window.innerWidth < 480 ? 12 : options.maxLeaves || 24;
+  const tree = collapseTree(rawTree, Math.min(options.maxLeaves || 24, defaultMax));
   const highlightIds = new Set(options.highlightIds || []);
 
-  // Compute leaf-order X positions and depth Y positions
   let leafIndex = 0;
   let maxDepth = 0;
   const nodes = [];
@@ -104,14 +103,21 @@ export function renderHuffmanTree(containerEl, rawTree, options = {}) {
 
   layout(tree, 0, [], "");
 
-  const width = Math.max(480, leafIndex * 76 + 40);
-  const height = Math.max(240, (maxDepth + 1) * 74 + 34);
-  const zoom = options.zoom || 1;
+  const svgW = Math.max(400, leafIndex * 76 + 40);
+  const svgH = Math.max(240, (maxDepth + 1) * 74 + 34);
+
+  const viewport = document.createElement("div");
+  viewport.className = "tree-viewport";
+  viewport.setAttribute("tabindex", "0");
+  viewport.setAttribute(
+    "aria-label",
+    "Huffman tree viewer. Drag to pan, pinch to zoom, double-tap to reset fit."
+  );
 
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", `0 0 ${width / zoom} ${height / zoom}`);
-  svg.setAttribute("width", String(width));
-  svg.setAttribute("height", String(height));
+  svg.setAttribute("viewBox", `0 0 ${svgW} ${svgH}`);
+  svg.setAttribute("width", String(svgW));
+  svg.setAttribute("height", String(svgH));
   svg.setAttribute("class", "tree-svg");
   svg.setAttribute("role", "img");
   svg.setAttribute("aria-label", "Huffman binary tree");
@@ -193,14 +199,139 @@ export function renderHuffmanTree(containerEl, rawTree, options = {}) {
     };
 
     g.addEventListener("mouseenter", highlightPath);
+    g.addEventListener("click", (e) => {
+      e.stopPropagation();
+      highlightPath();
+    });
     g.addEventListener("focus", highlightPath);
     g.addEventListener("mouseleave", clearHighlight);
     g.addEventListener("blur", clearHighlight);
 
-    nodeEls.push({ circle, id: item.node.id, symbol: item.node.symbol, isLeaf: item.isLeaf, highlightPath });
+    nodeEls.push({
+      circle,
+      id: item.node.id,
+      symbol: item.node.symbol,
+      isLeaf: item.isLeaf,
+      highlightPath,
+    });
     svg.appendChild(g);
   }
 
+  viewport.appendChild(svg);
+  containerEl.appendChild(viewport);
+
+  // Pan & pinch-zoom transform state (respects options.zoom override + fit-to-width)
+  let scale = 1;
+  let panX = 0;
+  let panY = 0;
+
+  const applyTransform = () => {
+    svg.style.transform = `translate3d(${panX.toFixed(1)}px, ${panY.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+    viewport.style.height = `${Math.max(250, Math.min(480, Math.round(svgH * scale + 20)))}px`;
+  };
+
+  const fitToWidth = () => {
+    const avail = Math.max(260, viewport.clientWidth - 12);
+    const fitScale = Math.min(1.15, Math.max(0.45, avail / svgW));
+    scale = fitScale * (options.zoom || 1);
+    scale = Math.min(2.6, Math.max(0.4, scale));
+    panX = Math.max(0, (avail - svgW * scale) / 2);
+    panY = 6;
+    applyTransform();
+  };
+
+  // Pointer pan + two-finger pinch zoom + double-tap reset
+  const pointers = new Map();
+  let lastPinchDist = 0;
+  let lastPinchMid = null;
+  let dragLast = null;
+  let lastTapMs = 0;
+
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+  viewport.addEventListener("pointerdown", (e) => {
+    viewport.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const now = performance.now();
+    if (pointers.size === 1 && now - lastTapMs < 300) {
+      lastTapMs = 0;
+      fitToWidth();
+      return;
+    }
+    if (pointers.size === 1) {
+      lastTapMs = now;
+      dragLast = { x: e.clientX, y: e.clientY };
+    } else if (pointers.size === 2) {
+      const [p1, p2] = Array.from(pointers.values());
+      lastPinchDist = dist(p1, p2);
+      lastPinchMid = mid(p1, p2);
+      dragLast = null;
+    }
+  });
+
+  viewport.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointers.size === 2) {
+      const [p1, p2] = Array.from(pointers.values());
+      const curDist = dist(p1, p2);
+      const curMid = mid(p1, p2);
+      if (lastPinchDist > 5 && lastPinchMid) {
+        const factor = curDist / lastPinchDist;
+        const nextScale = Math.min(2.6, Math.max(0.4, scale * factor));
+        const rect = viewport.getBoundingClientRect();
+        const originX = curMid.x - rect.left;
+        const originY = curMid.y - rect.top;
+        panX = originX - ((originX - panX) * nextScale) / scale + (curMid.x - lastPinchMid.x);
+        panY = originY - ((originY - panY) * nextScale) / scale + (curMid.y - lastPinchMid.y);
+        scale = nextScale;
+        applyTransform();
+      }
+      lastPinchDist = curDist;
+      lastPinchMid = curMid;
+    } else if (pointers.size === 1 && dragLast) {
+      panX += e.clientX - dragLast.x;
+      panY += e.clientY - dragLast.y;
+      dragLast = { x: e.clientX, y: e.clientY };
+      applyTransform();
+    }
+  });
+
+  const endPointer = (e) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) {
+      lastPinchDist = 0;
+      lastPinchMid = null;
+    }
+    if (pointers.size === 1) {
+      dragLast = Array.from(pointers.values())[0];
+    } else {
+      dragLast = null;
+    }
+  };
+  viewport.addEventListener("pointerup", endPointer);
+  viewport.addEventListener("pointercancel", endPointer);
+  viewport.addEventListener("dblclick", fitToWidth);
+
+  const onResize = () => {
+    if (!svg.isConnected) {
+      window.removeEventListener("resize", onResize);
+      return;
+    }
+    fitToWidth();
+  };
+  window.addEventListener("resize", onResize, { passive: true });
+  requestAnimationFrame(fitToWidth);
+
+  svg.__fitTree = fitToWidth;
+  svg.__zoomBy = (factor) => {
+    const next = Math.min(2.6, Math.max(0.4, scale * factor));
+    scale = next;
+    applyTransform();
+  };
   svg.__highlightSymbol = (byteVal, active) => {
     for (const ee of edgeEls) ee.line.classList.remove("tree-edge-active");
     for (const ne of nodeEls) ne.circle.classList.remove("tree-path-active");
@@ -211,6 +342,5 @@ export function renderHuffmanTree(containerEl, rawTree, options = {}) {
     }
   };
 
-  containerEl.appendChild(svg);
   return svg;
 }

@@ -536,6 +536,16 @@ TEST_CASE("Phase 5 analyze, hexview, history, benchmark, and static UI routes",
     REQUIRE(p7_rest);
     REQUIRE(p7_rest->body == p7_text);
 
+    // Loopback-bound server rejects non-loopback LAN Origin headers (403)
+    httplib::Headers bad_origin_hdrs = {
+        {"Origin", "http://192.168.1.50:" + std::to_string(srv.actual_port())},
+    };
+    const auto lan_rej = client.Post(
+        "/api/v1/estimate", bad_origin_hdrs,
+        httplib::MultipartFormDataItems{{"text", "AAAAABBBBCCCDDE", "", ""}});
+    REQUIRE(lan_rej);
+    REQUIRE(lan_rej->status == 403);
+
     srv.stop();
     fs::remove_all(home);
 }

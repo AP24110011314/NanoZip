@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#eef2ff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
@@ -31,16 +31,26 @@
         </span>
         <span>NanoZip</span>
       </a>
-      <nav class="nav-links" aria-label="Main navigation">
+      <div class="header-actions">
+        <button id="theme-toggle" class="btn btn-sm" type="button">Dark mode</button>
+        <button id="nav-menu-btn" class="btn btn-sm nav-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="Open navigation menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <nav id="mobile-nav-drawer" class="nav-links" aria-label="Main navigation">
         <a class="nav-link" href="/">Compress</a>
         <a class="nav-link active" href="/analyze">Huffman Lab</a>
         <a class="nav-link" href="/history">History</a>
         <a class="nav-link" href="/benchmark">Benchmark</a>
         <a class="nav-link" href="/learn">Learn</a>
-        <button id="theme-toggle" class="btn btn-sm" type="button">Dark mode</button>
       </nav>
     </div>
   </header>
+  <div id="nav-backdrop" class="nav-backdrop hidden" aria-hidden="true"></div>
 
   <main>
     <section class="hero">
@@ -53,14 +63,14 @@
         <strong>Input Source</strong>
         <div class="toolbar-group">
           <button id="preset-brief-btn" class="btn btn-sm" type="button">Load AAAAABBBBCCCDDE</button>
-          <label class="btn btn-sm" for="lab-file-input">Upload File</label>
+          <label class="btn btn-sm glass-file-btn" for="lab-file-input">Upload File</label>
           <input id="lab-file-input" type="file" class="hidden">
         </div>
       </div>
       <textarea id="lab-text" class="text-editor" aria-label="Text to analyze">AAAAABBBBCCCDDE</textarea>
       <div class="actions-row">
         <span id="lab-input-meta" class="muted mono">15 B · sample ready</span>
-        <button id="analyze-btn" class="btn btn-primary" type="button">Analyze</button>
+        <button id="analyze-btn" class="btn btn-primary btn-block-mobile" type="button">Analyze</button>
       </div>
     </section>
 
@@ -77,14 +87,14 @@
           <div class="stat-tile"><div class="stat-label">Efficiency</div><div id="m-eff" class="stat-value mono">—</div></div>
           <div class="stat-tile"><div class="stat-label">8-bit vs Huffman</div><div id="m-bits" class="stat-value mono">—</div></div>
         </div>
-        <p class="muted mono">SHA-256: <span id="m-sha256">—</span></p>
+        <p class="muted mono hash-wrap">SHA-256: <span id="m-sha256">—</span></p>
         <div id="why-box" class="notice notice-amber hidden"></div>
       </section>
 
       <section class="card">
         <div class="toolbar">
           <h2>Frequency Histogram</h2>
-          <span id="hist-tooltip" class="muted mono">Hover or focus a bar to inspect</span>
+          <span id="hist-tooltip" class="muted mono">Tap or hover a bar to inspect</span>
         </div>
         <div id="hist-container" class="viz-wrap"></div>
       </section>
@@ -98,15 +108,16 @@
             <button id="step-reset-btn" class="btn btn-sm" type="button">Reset</button>
             <label class="muted" for="step-speed">Speed</label>
             <input id="step-speed" type="range" min="150" max="1500" step="50" value="650">
-            <button id="zoom-out-btn" class="btn btn-sm" type="button">-</button>
-            <button id="zoom-in-btn" class="btn btn-sm" type="button">+</button>
+            <button id="zoom-out-btn" class="btn btn-sm" type="button" aria-label="Zoom out tree">-</button>
+            <button id="zoom-fit-btn" class="btn btn-sm" type="button" aria-label="Fit tree to width">Fit</button>
+            <button id="zoom-in-btn" class="btn btn-sm" type="button" aria-label="Zoom in tree">+</button>
             <button id="export-svg-btn" class="btn btn-sm" type="button">Export SVG</button>
           </div>
         </div>
         <div id="step-status" class="notice notice-info">Ready to step through priority-queue merges.</div>
         <div id="queue-chips" class="queue-chips" aria-label="Priority queue state"></div>
-        <div id="tree-hover-info" class="muted mono">Hover a node to highlight its path from root.</div>
-        <div id="tree-container" class="viz-wrap"></div>
+        <div id="tree-hover-info" class="muted mono">Tap or hover a node to highlight its path. Pinch/drag to zoom &amp; pan.</div>
+        <div id="tree-container"></div>
       </section>
 
       <section class="card">
@@ -114,19 +125,20 @@
           <h2>Canonical Code Table</h2>
           <div class="toolbar-group">
             <input id="code-filter" class="input-inline" type="search" placeholder="Filter symbol...">
+            <button id="code-details-toggle" class="btn btn-sm code-details-btn" type="button" aria-expanded="false">Details</button>
             <button id="export-csv-btn" class="btn btn-sm" type="button">Export CSV</button>
             <button id="export-json-btn" class="btn btn-sm" type="button">Export JSON</button>
           </div>
         </div>
         <div class="data-table-wrap">
-          <table class="data-table">
+          <table id="code-table" class="data-table sticky-col-table">
             <thead>
               <tr>
-                <th data-sort="byte">Byte</th>
+                <th class="col-detail" data-sort="byte">Byte</th>
                 <th>Symbol</th>
                 <th data-sort="length">Len</th>
                 <th>Canonical Code</th>
-                <th data-sort="bits">Total Bits</th>
+                <th class="col-detail" data-sort="bits">Total Bits</th>
               </tr>
             </thead>
             <tbody id="code-table-body"></tbody>
@@ -140,7 +152,7 @@
         <input id="playground-input" class="input-inline text-editor" type="text" value="AABBC" aria-label="Playground string">
         <div id="playground-tokens" class="playground-tokens"></div>
         <p id="playground-summary" class="mono muted"></p>
-        <pre id="playground-bits" class="mono"></pre>
+        <pre id="playground-bits" class="mono playground-bits"></pre>
       </section>
     </section>
 
@@ -148,11 +160,15 @@
       <section class="card">
         <h2>.nzip Hex &amp; Header Inspector</h2>
         <p class="muted">Inspect the binary structure of any .nzip file.</p>
-        <input id="hex-file-input" type="file">
-        <div id="hex-summary" class="muted mono"></div>
+        <div class="file-picker-row">
+          <input id="hex-file-input" type="file" class="hidden">
+          <label for="hex-file-input" class="btn btn-sm glass-file-btn">Choose .nzip File…</label>
+          <span id="hex-file-name" class="file-name-label muted mono">No file selected</span>
+        </div>
+        <div id="hex-summary" class="muted mono hash-wrap field-spaced"></div>
         <div id="hex-bytes" class="hex-grid"></div>
         <div class="data-table-wrap">
-          <table class="data-table">
+          <table class="data-table sticky-col-table">
             <thead><tr><th>Offset</th><th>Field</th><th>Value</th><th>Notes</th></tr></thead>
             <tbody id="hex-fields-body"></tbody>
           </table>
@@ -164,14 +180,22 @@
         <p class="muted">Compare original vs restored files byte-for-byte in your browser.</p>
         <div class="field">
           <label for="cmp-file-a">Original file</label>
-          <input id="cmp-file-a" type="file">
+          <div class="file-picker-row">
+            <input id="cmp-file-a" type="file" class="hidden">
+            <label for="cmp-file-a" class="btn btn-sm glass-file-btn">Choose Original…</label>
+            <span id="cmp-a-name" class="file-name-label muted mono">No file selected</span>
+          </div>
         </div>
-        <div class="field">
+        <div class="field field-spaced">
           <label for="cmp-file-b">Restored file</label>
-          <input id="cmp-file-b" type="file">
+          <div class="file-picker-row">
+            <input id="cmp-file-b" type="file" class="hidden">
+            <label for="cmp-file-b" class="btn btn-sm glass-file-btn">Choose Restored…</label>
+            <span id="cmp-b-name" class="file-name-label muted mono">No file selected</span>
+          </div>
         </div>
         <div class="actions-row">
-          <button id="cmp-btn" class="btn btn-primary btn-sm" type="button">Compare Files</button>
+          <button id="cmp-btn" class="btn btn-primary btn-sm btn-block-mobile" type="button">Compare Files</button>
         </div>
         <div id="cmp-result" class="notice hidden"></div>
       </section>

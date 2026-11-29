@@ -1,5 +1,5 @@
 import { clearHistory, deleteHistoryEntry, getHistory } from "../api.js";
-import "../fx.js";
+import { openConfirmSheet, showToast } from "../fx.js";
 import { formatBytes, formatPercent } from "../stats.js";
 import { initTheme } from "../theme.js";
 
@@ -44,7 +44,7 @@ function render() {
     const tr = document.createElement("tr");
     const td = document.createElement("td");
     td.colSpan = 8;
-    td.className = "muted";
+    td.className = "muted history-empty-cell";
     td.textContent = "No history entries yet. Compress or decompress a file first.";
     tr.appendChild(td);
     els.body.appendChild(tr);
@@ -53,14 +53,16 @@ function render() {
 
   for (const e of filtered) {
     const tr = document.createElement("tr");
-    const mk = (txt, mono = false) => {
+    const mk = (label, txt, mono = false) => {
       const td = document.createElement("td");
+      td.setAttribute("data-label", label);
       if (mono) td.className = "mono";
       td.textContent = txt;
       return td;
     };
 
     const tdActions = document.createElement("td");
+    tdActions.setAttribute("data-label", "Actions");
     if (e.download) {
       const a = document.createElement("a");
       a.href = e.download;
@@ -75,18 +77,19 @@ function render() {
     delBtn.textContent = "Delete";
     delBtn.addEventListener("click", async () => {
       await deleteHistoryEntry(e.id);
+      showToast("Removed history entry", "info", 2600);
       await load();
     });
     tdActions.appendChild(delBtn);
 
     tr.append(
-      mk(e.time || "", true),
-      mk(e.op || ""),
-      mk(e.name || "(unnamed)"),
-      mk(formatBytes(e.originalSize), true),
-      mk(formatBytes(e.compressedSize), true),
-      mk(formatPercent(e.percentSaved), true),
-      mk(e.algo || "", true),
+      mk("Time", e.time || "", true),
+      mk("Op", e.op || ""),
+      mk("File", e.name || "(unnamed)"),
+      mk("Original", formatBytes(e.originalSize), true),
+      mk("Compressed", formatBytes(e.compressedSize), true),
+      mk("Saved", formatPercent(e.percentSaved), true),
+      mk("Algo", e.algo || "", true),
       tdActions
     );
     els.body.appendChild(tr);
@@ -101,10 +104,17 @@ async function load() {
 
 els.search.addEventListener("input", render);
 els.refresh.addEventListener("click", () => void load());
-els.clear.addEventListener("click", async () => {
-  if (!window.confirm("Clear all local NanoZip history entries?")) return;
-  await clearHistory();
-  await load();
+els.clear.addEventListener("click", () => {
+  openConfirmSheet({
+    title: "Clear all history?",
+    message: "This removes every recorded entry from ~/.nanozip/history.jsonl. Your original files are unaffected.",
+    confirmLabel: "Clear All Entries",
+    onConfirm: async () => {
+      await clearHistory();
+      showToast("History cleared", "info", 2800);
+      await load();
+    },
+  });
 });
 
 for (const th of document.querySelectorAll(".data-table th[data-sort]")) {

@@ -102,7 +102,16 @@ Mirror `FRONTEND.md` §12, plus:
   3. Open DevTools -> Performance and start recording, then click through all five nav tabs (`/`, `/analyze`, `/history`, `/benchmark`, `/learn`) and reload (`Cmd+R`).
   4. Verify in captured frames that `html`/`body` paint directly on `#000000` with zero white/light frame before styles load (`theme-init.js` sets `data-theme="dark"` + `no-transitions` synchronously before `<link rel="stylesheet">`).
   5. Record a scroll trace over frosted cards + aurora background and verify smooth ~60 fps frame pacing without long paint/composite stalls.
-- **Automated CSP & theme-init guard**: run `python3 scripts/check_ui.py` to assert sync `<script src="/js/theme-init.js"></script>` order, `<meta name="color-scheme">`, strict CSP compliance (no inline scripts/styles/handlers, no external CDNs), and CSS fallback/reduced-motion blocks across all HTML/CSS/JS files.
+- **Automated CSP & theme-init guard**: run `python3 scripts/check_ui.py` to assert `viewport-fit=cover`, sync `<script src="/js/theme-init.js"></script>` order, `<meta name="color-scheme">`, strict CSP compliance (no inline scripts/styles/handlers, no external CDNs), and CSS fallback/reduced-motion blocks across all HTML/CSS/JS files.
+- **Responsive Viewport Matrix** (verified across `320x568`, `375x667`, `390x844`, `430x932`, `768x1024`, `1024x768`, `1440x900` in Light & Dark themes on `/`, `/analyze`, `/history`, `/benchmark`, `/learn`):
+  - [x] `document.documentElement.scrollWidth <= window.innerWidth` at every viewport (0 horizontal page overflow).
+  - [x] Every clickable control meets `>= 44x44` CSS px tap target size.
+  - [x] Mobile drawer `< 768px` opens/closes via menu button, nav link, backdrop tap, and `Escape` with focus return & scroll lock.
+  - [x] Touch compression round-trip (`POST /api/v1/compress` -> download -> `decompress`) succeeds and tree pinch/pan works.
+  - [ ] **Real device manual check** (to run on physical Wi-Fi via `--host 0.0.0.0 --port 8080`):
+    - [ ] iPhone Safari: `env(safe-area-inset-*)` notch/home-bar clearance, 16px inputs prevent focus zoom, pinch/pan on Huffman Tree.
+    - [ ] Android Chrome: tap file upload, swipe dismiss on toasts/bottom-sheet modal, responsive Benchmark charts/tables.
+    - [ ] iPad: `768x1024` portrait & `1024x768` landscape transitions between mobile sheet and desktop nav.
 
 ## 10. CI gates
 

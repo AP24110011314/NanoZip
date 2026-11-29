@@ -13,7 +13,13 @@ import {
 } from "../api.js";
 import { setupDropzone } from "../dropzone.js";
 import { subscribeJobEvents } from "../events.js";
-import { animateCountUp, initSpotlight, initStagger } from "../fx.js";
+import {
+  animateCountUp,
+  enableNoticeSwipe,
+  initSpotlight,
+  initStagger,
+  showToast,
+} from "../fx.js";
 import { formatBytes, formatDuration, formatPercent, formatRatio } from "../stats.js";
 import { initTheme } from "../theme.js";
 
@@ -24,6 +30,8 @@ let selectedFiles = [];
 let currentJobId = null;
 let unsubscribeEvents = null;
 let pollTimer = null;
+let maxUploadBytes = 512 * 1024 * 1024;
+let maxUploadMB = 512;
 
 const els = {
   tabs: Array.from(document.querySelectorAll(".mode-tab")),
@@ -84,6 +92,10 @@ function showError(message, hint = "") {
   els.errorMsg.textContent = message;
   els.errorHint.textContent = hint;
   els.errorBox.classList.remove("hidden");
+  enableNoticeSwipe(els.errorBox);
+  if (window.innerWidth < 640) {
+    showToast(message, "error", 4200);
+  }
 }
 
 function stopTracking() {
@@ -404,6 +416,14 @@ setupDropzone({
     els.filePill.classList.remove("hidden");
     els.archiveCard.classList.add("hidden");
     clearError();
+    if (total > maxUploadBytes) {
+      els.actionBtn.disabled = true;
+      showError(
+        `Selection exceeds server upload limit (${formatBytes(total)} > ${maxUploadMB} MiB).`,
+        "Choose a smaller file or start the server with a higher --max-upload value."
+      );
+      return;
+    }
     updateActionEnabled();
     if (els.decompressPasswordRow) {
       els.decompressPasswordRow.classList.toggle("hidden", mode !== "decompress" || isNzarSelected());
@@ -463,6 +483,10 @@ els.verifyResultBtn.addEventListener("click", async () => {
 
 void getConfig()
   .then((cfg) => {
+    if (cfg && cfg.maxUploadMB) {
+      maxUploadMB = Number(cfg.maxUploadMB) || 512;
+      maxUploadBytes = maxUploadMB * 1024 * 1024;
+    }
     els.configHint.textContent = `Max upload: ${cfg.maxUploadMB} MiB · Bound to ${cfg.host}:${cfg.port}`;
   })
   .catch(() => {});

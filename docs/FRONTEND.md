@@ -88,6 +88,16 @@ Sections: what is compression, lossless vs lossy, frequencies, building the tree
 - Avoid nesting `backdrop-filter` inside child elements to sustain 60 fps scrolling.
 - Under `@media (prefers-reduced-motion: reduce)`, drifting blobs, spotlight, shimmer sweep, idle dropzone bob, logo float, node pulse, and number count-up are disabled, leaving clean opacity state changes.
 
+### Mobile-First Breakpoints, Layout & Gestures
+
+- **Viewport & safe areas**: Every page includes `<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">` and applies `env(safe-area-inset-*)` padding on the header, main bottom gutter, sticky mobile CTA bar, toasts, and bottom-sheet modals.
+- **Mobile-first breakpoints**: Base styles target small phones (`>= 320px`) with zero horizontal page scroll (`scrollWidth <= innerWidth`), scaling upward via `min-width`: `480px` (large phone), `768px` (tablet & desktop header bar), `1024px` (laptop), `1280px` (wide).
+- **Navigation**: Under `768px`, links collapse into a frosted slide-down sheet (`#mobile-nav-drawer` with `aria-expanded`, `aria-controls`, focus trap, body scroll lock, outside-tap & Escape dismissal, and `>= 48px` links). At `>= 768px`, the horizontal nav bar + sliding pill restore automatically.
+- **Touch & input ergonomics**: All interactive controls meet `>= 44x44` CSS px (`touch-action: manipulation`, `-webkit-tap-highlight-color: transparent`); inputs/selects/textareas use `font-size >= 16px` to prevent iOS Safari focus zoom; hover spotlight and hover-only styles are gated inside `@media (hover: hover) and (pointer: fine)`; dropzone shows *"Tap to choose files"* on touch devices and drag copy on fine pointers.
+- **Responsive tables & charts**: Under `640px`, History rows stack into cards with a bottom-sheet Clear-All confirmation (`max-height: 85dvh`); Huffman Lab hides detail columns (`Byte`, `Total Bits`) behind a toggle under `480px` with sticky first column; Benchmark SVG bar charts use `viewBox` + compact mobile tool labels plus a *Table View Only* toggle.
+- **Tree touch gestures**: `.tree-viewport` uses `touch-action: none` with Pointer Events for one-finger drag pan, two-finger pinch zoom, double-tap fit reset, `+`/`-`/`Fit` buttons, and automatic fit-to-width on load and resize/orientation change.
+- **Mobile GPU budget**: Under `768px`, blur drops (`--glass-blur: 12px`), aurora simplifies to 2 blobs, and child tiles/tables stay flat translucent surfaces without nested `backdrop-filter`.
+
 ## 8. Frontend code structure
 
 ```
@@ -134,12 +144,13 @@ Latest Safari, Chrome, Firefox, Edge. Uses `fetch`, `EventSource`, ES modules, a
 
 ## 12. Frontend acceptance checklist
 
-- [x] Drag and drop works for one file and for multiple files.
+- [x] Drag and drop works for one file and for multiple files (with "Tap to choose files" on touch screens).
 - [x] Progress updates and Cancel stops the job.
 - [x] Result stats match CLI output for the same file.
 - [x] Downloaded `.nzip` decompresses identically in the CLI.
-- [x] Tree builder animation matches the code table; hovering code rows highlights the matching path.
-- [x] Dark mode renders with zero light flash on cold load/navigation (including Slow 3G) and mobile layout works cleanly.
+- [x] Tree builder animation matches the code table; hovering code rows highlights the matching path; pinch/pan/double-tap & Fit controls work on touch viewports.
+- [x] Dark mode renders with zero light flash on cold load/navigation (including Slow 3G).
+- [x] Zero horizontal overflow (`scrollWidth <= innerWidth`) across `320px–1440px`, `>= 44x44` tap targets, and responsive History cards / Benchmark Table toggle work.
 - [x] Reduced motion (`prefers-reduced-motion: reduce`) disables ambient/spotlight/shimmer animations.
 - [x] Strict CSP holds: zero inline `<script>`, zero inline `style`, zero external CDNs.
 - [x] No request ever targets port 5000 or 7000.

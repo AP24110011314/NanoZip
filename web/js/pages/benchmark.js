@@ -20,9 +20,20 @@ function renderReportBlock(title, origSize, results) {
   const card = document.createElement("section");
   card.className = "card";
 
+  const head = document.createElement("div");
+  head.className = "toolbar";
+
   const h2 = document.createElement("h2");
   h2.textContent = `${title} (Original: ${formatBytes(origSize)})`;
-  card.appendChild(h2);
+
+  const viewBtn = document.createElement("button");
+  viewBtn.type = "button";
+  viewBtn.className = "btn btn-sm";
+  viewBtn.textContent = "Table View Only";
+  viewBtn.setAttribute("aria-pressed", "false");
+
+  head.append(h2, viewBtn);
+  card.appendChild(head);
 
   const chartsGrid = document.createElement("div");
   chartsGrid.className = "two-col";
@@ -49,6 +60,12 @@ function renderReportBlock(title, origSize, results) {
 
   chartsGrid.append(sizeBox, timeBox);
   card.appendChild(chartsGrid);
+
+  viewBtn.addEventListener("click", () => {
+    const tableOnly = chartsGrid.classList.toggle("hidden");
+    viewBtn.setAttribute("aria-pressed", tableOnly ? "true" : "false");
+    viewBtn.textContent = tableOnly ? "Show Charts & Table" : "Table View Only";
+  });
 
   const tblWrap = document.createElement("div");
   tblWrap.className = "data-table-wrap";

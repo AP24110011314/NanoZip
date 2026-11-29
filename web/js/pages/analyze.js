@@ -42,9 +42,12 @@ const els = {
   stepStatus: document.getElementById("step-status"),
   queueChips: document.getElementById("queue-chips"),
   zoomOut: document.getElementById("zoom-out-btn"),
+  zoomFit: document.getElementById("zoom-fit-btn"),
   zoomIn: document.getElementById("zoom-in-btn"),
   exportSvg: document.getElementById("export-svg-btn"),
   codeFilter: document.getElementById("code-filter"),
+  codeDetailsToggle: document.getElementById("code-details-toggle"),
+  codeTable: document.getElementById("code-table"),
   codeBody: document.getElementById("code-table-body"),
   exportCsv: document.getElementById("export-csv-btn"),
   exportJson: document.getElementById("export-json-btn"),
@@ -53,11 +56,14 @@ const els = {
   playSummary: document.getElementById("playground-summary"),
   playBits: document.getElementById("playground-bits"),
   hexInput: document.getElementById("hex-file-input"),
+  hexFileName: document.getElementById("hex-file-name"),
   hexSummary: document.getElementById("hex-summary"),
   hexBytes: document.getElementById("hex-bytes"),
   hexFields: document.getElementById("hex-fields-body"),
   cmpA: document.getElementById("cmp-file-a"),
+  cmpAName: document.getElementById("cmp-a-name"),
   cmpB: document.getElementById("cmp-file-b"),
+  cmpBName: document.getElementById("cmp-b-name"),
   cmpBtn: document.getElementById("cmp-btn"),
   cmpResult: document.getElementById("cmp-result"),
 };
@@ -102,7 +108,7 @@ function renderCodeTable() {
     tr.className = "code-row-hover";
     tr.tabIndex = 0;
     const tdByte = document.createElement("td");
-    tdByte.className = "mono";
+    tdByte.className = "mono col-detail";
     tdByte.textContent = String(r.byte);
     const tdSym = document.createElement("td");
     tdSym.className = "mono";
@@ -114,7 +120,7 @@ function renderCodeTable() {
     tdCode.className = "mono";
     tdCode.textContent = r.code;
     const tdBits = document.createElement("td");
-    tdBits.className = "mono";
+    tdBits.className = "mono col-detail";
     tdBits.textContent = String(r.bits);
     tr.append(tdByte, tdSym, tdLen, tdCode, tdBits);
     const toggleTreeHighlight = (on) => {
@@ -349,20 +355,44 @@ els.stepPlay.addEventListener("click", () => {
 });
 
 els.zoomIn.addEventListener("click", () => {
-  zoom = Math.min(2.2, zoom + 0.2);
-  renderStepView();
+  const svg = els.treeWrap.querySelector("svg");
+  if (svg && typeof svg.__zoomBy === "function") {
+    svg.__zoomBy(1.25);
+  }
 });
+
 els.zoomOut.addEventListener("click", () => {
-  zoom = Math.max(0.5, zoom - 0.2);
-  renderStepView();
+  const svg = els.treeWrap.querySelector("svg");
+  if (svg && typeof svg.__zoomBy === "function") {
+    svg.__zoomBy(0.8);
+  }
 });
+
+if (els.zoomFit) {
+  els.zoomFit.addEventListener("click", () => {
+    const svg = els.treeWrap.querySelector("svg");
+    if (svg && typeof svg.__fitTree === "function") {
+      svg.__fitTree();
+    }
+  });
+}
+
+if (els.codeDetailsToggle && els.codeTable) {
+  els.codeDetailsToggle.addEventListener("click", () => {
+    const shown = els.codeTable.classList.toggle("show-details");
+    els.codeDetailsToggle.setAttribute("aria-expanded", shown ? "true" : "false");
+    els.codeDetailsToggle.textContent = shown ? "Hide details" : "Details";
+  });
+}
 
 els.playInput.addEventListener("input", renderPlayground);
 
 els.hexInput.addEventListener("change", async () => {
   if (!els.hexInput.files || els.hexInput.files.length === 0) return;
+  const f = els.hexInput.files[0];
+  if (els.hexFileName) els.hexFileName.textContent = `${f.name} (${formatBytes(f.size)})`;
   const fd = new FormData();
-  fd.append("file", els.hexInput.files[0]);
+  fd.append("file", f);
   try {
     const res = await inspectHexview(fd);
     els.hexSummary.textContent = `File size: ${formatBytes(res.fileSize)} (showing first ${res.inspectedBytes} B)`;
@@ -402,6 +432,16 @@ async function sha256Hex(buf) {
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
+
+els.cmpA.addEventListener("change", () => {
+  const f = els.cmpA.files && els.cmpA.files[0];
+  if (els.cmpAName) els.cmpAName.textContent = f ? `${f.name} (${formatBytes(f.size)})` : "No file selected";
+});
+
+els.cmpB.addEventListener("change", () => {
+  const f = els.cmpB.files && els.cmpB.files[0];
+  if (els.cmpBName) els.cmpBName.textContent = f ? `${f.name} (${formatBytes(f.size)})` : "No file selected";
+});
 
 els.cmpBtn.addEventListener("click", async () => {
   const f1 = els.cmpA.files && els.cmpA.files[0];

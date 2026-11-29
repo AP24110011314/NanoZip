@@ -522,12 +522,15 @@ std::string HttpServer::base_url() const {
 }
 
 void HttpServer::apply_security_headers(httplib::Response& res, bool no_store) const {
-    res.set_header("Content-Security-Policy",
-                   "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'");
-    res.set_header("X-Content-Type-Options", "nosniff");
-    res.set_header("X-Frame-Options", "DENY");
-    res.set_header("Referrer-Policy", "no-referrer");
-    if (no_store) {
+    if (!res.has_header("Content-Security-Policy")) {
+        res.set_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'");
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_header("X-Frame-Options", "DENY");
+        res.set_header("Referrer-Policy", "no-referrer");
+    }
+    if (no_store && !res.has_header("Cache-Control")) {
         res.set_header("Cache-Control", "no-store");
     }
 }
@@ -538,14 +541,22 @@ bool HttpServer::check_same_origin(const httplib::Request& req, httplib::Respons
     }
     const std::string origin_auth = extract_authority_from_origin(req.get_header_value("Origin"));
     const std::string host_hdr = req.get_header_value("Host");
-    if (!host_hdr.empty() && origin_auth == host_hdr) {
-        return true;
-    }
     const std::string port_str = std::to_string(actual_port_);
-    if (origin_auth == "127.0.0.1:" + port_str || origin_auth == "localhost:" + port_str ||
-        origin_auth == config_.host + ":" + port_str) {
+    const bool loopback_only =
+        (config_.host == "127.0.0.1" || config_.host == "::1" || config_.host == "localhost");
+    const bool is_loopback_origin =
+        (origin_auth == "127.0.0.1:" + port_str || origin_auth == "localhost:" + port_str ||
+         origin_auth == "[::1]:" + port_str);
+
+    if (loopback_only) {
+        if (is_loopback_origin) {
+            return true;
+        }
+    } else if (is_loopback_origin || origin_auth == config_.host + ":" + port_str ||
+               (!host_hdr.empty() && origin_auth == host_hdr)) {
         return true;
     }
+
     send_error_json(res, 403, ErrorCode::UnsupportedType, "Cross-origin request rejected",
                     "Use NanoZip from the same origin.");
     return false;

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#eef2ff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
@@ -31,16 +31,26 @@
         </span>
         <span>NanoZip</span>
       </a>
-      <nav class="nav-links" aria-label="Main navigation">
+      <div class="header-actions">
+        <button id="theme-toggle" class="btn btn-sm" type="button">Dark mode</button>
+        <button id="nav-menu-btn" class="btn btn-sm nav-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="Open navigation menu">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <nav id="mobile-nav-drawer" class="nav-links" aria-label="Main navigation">
         <a class="nav-link active" href="/">Compress</a>
         <a class="nav-link" href="/analyze">Huffman Lab</a>
         <a class="nav-link" href="/history">History</a>
         <a class="nav-link" href="/benchmark">Benchmark</a>
         <a class="nav-link" href="/learn">Learn</a>
-        <button id="theme-toggle" class="btn btn-sm" type="button">Dark mode</button>
       </nav>
     </div>
   </header>
+  <div id="nav-backdrop" class="nav-backdrop hidden" aria-hidden="true"></div>
 
   <main>
     <section class="hero">
@@ -56,7 +66,7 @@
       </div>
 
       <div id="file-input-section">
-        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop file(s) here or click to select">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop files">
           <span class="dropzone-icon" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 16V4"/>
@@ -64,7 +74,10 @@
               <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
             </svg>
           </span>
-          <p class="dropzone-title">Drag &amp; drop one or more files here, or click to browse</p>
+          <p class="dropzone-title">
+            <span class="drop-label-pointer">Drag &amp; drop one or more files here, or click to browse</span>
+            <span class="drop-label-touch">Tap to choose files</span>
+          </p>
           <p class="dropzone-sub">Single file -> .nzip · Multiple files -> .nzar archive · Drop .nzip/.nzar in Decompress mode.</p>
           <input id="file-input" type="file" multiple class="hidden">
           <div id="file-pill" class="file-pill hidden">
@@ -98,7 +111,7 @@
           </div>
           <div class="field">
             <label for="rle-checkbox">RLE pre-pass</label>
-            <label><input id="rle-checkbox" type="checkbox"> Collapse long byte runs</label>
+            <label class="checkbox-row"><input id="rle-checkbox" type="checkbox"> Collapse long byte runs</label>
           </div>
           <div class="field">
             <label for="password-input">Password (optional)</label>
@@ -115,9 +128,9 @@
 
       <div id="estimate-banner" class="notice notice-info hidden"></div>
 
-      <div class="actions-row">
+      <div class="actions-row actions-sticky-mobile">
         <span id="config-hint" class="muted">Local server · 127.0.0.1</span>
-        <button id="action-btn" class="btn btn-primary" type="button" disabled>Compress Now</button>
+        <button id="action-btn" class="btn btn-primary btn-block-mobile" type="button" disabled>Compress Now</button>
       </div>
     </section>
 
@@ -139,7 +152,7 @@
       </div>
       <div class="actions-row">
         <span class="muted">Streaming via Server-Sent Events</span>
-        <button id="cancel-btn" class="btn btn-danger btn-sm" type="button">Cancel</button>
+        <button id="cancel-btn" class="btn btn-danger btn-sm btn-block-mobile" type="button">Cancel</button>
       </div>
     </section>
 
@@ -201,9 +214,9 @@
       <div id="verify-badge" class="notice notice-success hidden"></div>
 
       <div class="result-actions">
-        <a id="download-btn" class="btn btn-primary" href="#" download>Download Output</a>
-        <button id="verify-btn" class="btn" type="button">Verify Integrity</button>
-        <a class="btn" href="/analyze">Open in Huffman Lab</a>
+        <a id="download-btn" class="btn btn-primary btn-block-mobile" href="#" download>Download Output</a>
+        <button id="verify-btn" class="btn btn-block-mobile" type="button">Verify Integrity</button>
+        <a class="btn btn-block-mobile" href="/analyze">Open in Huffman Lab</a>
       </div>
     </section>
   </main>

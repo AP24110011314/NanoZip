@@ -1,25 +1,43 @@
-# Build directories
+# Build directories and compiler artifacts
 build/
 build-*/
 cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+*.o
+*.a
+*.d
 
 # macOS / OS files
 .DS_Store
 **/.DS_Store
 *.swp
 *~
+*.bak
+*.orig
+*.tmp
+*.log
 
-# IDE / editor files
+# IDE / editor / local tooling caches
 .vscode/
 .idea/
 *.iml
 .clangd/
+.cache/
 compile_commands.json
+__pycache__/
+*.pyc
+.env
+.env.*
+
+# Dev placeholder & temporary gate scripts
+**/.gitkeep
+bench/*_gate.sh
 
 # NanoZip runtime / user data
 .nanozip/
 
-# Generated compressed outputs (keep test fixtures under tests/data/)
+# Generated compressed outputs (keep small test fixtures under tests/data/)
 *.nzip
 *.nzar
 !tests/data/**/*.nzip

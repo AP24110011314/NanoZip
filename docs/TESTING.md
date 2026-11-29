@@ -100,7 +100,7 @@ Mirror `FRONTEND.md` §12, plus:
   1. Switch theme to Dark (`Dark mode` button -> `localStorage["nanozip-theme"] === "dark"`).
   2. Open DevTools -> Network: enable **Disable cache** and select throttling **Slow 3G**.
   3. Open DevTools -> Performance and start recording, then click through all five nav tabs (`/`, `/analyze`, `/history`, `/benchmark`, `/learn`) and reload (`Cmd+R`).
-  4. Verify in captured frames that `html`/`body` paint directly on `#0f172a` with zero white/light frame before styles load (`theme-init.js` sets `data-theme="dark"` + `no-transitions` synchronously before `<link rel="stylesheet">`).
+  4. Verify in captured frames that `html`/`body` paint directly on `#000000` with zero white/light frame before styles load (`theme-init.js` sets `data-theme="dark"` + `no-transitions` synchronously before `<link rel="stylesheet">`).
   5. Record a scroll trace over frosted cards + aurora background and verify smooth ~60 fps frame pacing without long paint/composite stalls.
 - **Automated CSP & theme-init guard**: run `python3 scripts/check_ui.py` to assert sync `<script src="/js/theme-init.js"></script>` order, `<meta name="color-scheme">`, strict CSP compliance (no inline scripts/styles/handlers, no external CDNs), and CSS fallback/reduced-motion blocks across all HTML/CSS/JS files.
 

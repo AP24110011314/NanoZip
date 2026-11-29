@@ -70,7 +70,7 @@ Sections: what is compression, lossless vs lossy, frequencies, building the tree
 | Logo | Compact "NZ" monogram binary tree glyph (SVG), subtle float + hover sparkle |
 | Primary color | Indigo `#4F46E5` (`#818CF8` in dark mode) |
 | Accent | Teal `#14B8A6` for savings, amber `#F59E0B` for warnings, red `#EF4444` for errors |
-| Neutrals | Slate scale; dark mode surface `#0F172A` with frosted glass overlays |
+| Neutrals | Zinc/obsidian scale; true black dark-mode background `#000000` with dark charcoal glass panels (`#0C0C0F` / `#141418`) |
 | Glassmorphism | Fixed 4-blob pastel/glow aurora canvas (`transform`/`opacity` loops + subtle inline SVG grain) beneath `backdrop-filter: blur(20px) saturate(165%)` top-level cards and `blur(24px) saturate(180%)` floating sticky header, with `@supports not (backdrop-filter: blur(1px))` opaque fallback |
 | Contrast | Text contrast >= 4.5:1 on every frosted glass panel in both themes |
 | Fonts | System UI stack for text, `ui-monospace` for codes and bits |

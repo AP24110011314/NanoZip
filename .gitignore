@@ -29,6 +29,7 @@ __pycache__/
 *.pyc
 .env
 .env.*
+!.env.ec2.example
 
 # Dev placeholder & temporary gate scripts
 **/.gitkeep

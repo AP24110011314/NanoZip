@@ -1,0 +1,31 @@
+# Build artifacts & git
+build/
+build-*/
+cmake-build-*/
+.git/
+.github/
+.nanozip/
+
+# Large media & test fixtures
+docs/screenshots/
+tests/data/large_100MB*
+tests/data/large_500MB*
+*.nzip
+*.nzar
+
+# OS / IDE / temp files
+.DS_Store
+**/.DS_Store
+.vscode/
+.idea/
+.clangd/
+.cache/
+compile_commands.json
+__pycache__/
+*.pyc
+*.swp
+*.tmp
+*.log
+.env
+.env.*
+!.env.ec2.example

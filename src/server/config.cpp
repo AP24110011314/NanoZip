@@ -32,6 +32,23 @@ bool env_u64(const char* name, uint64_t& out) {
     return true;
 }
 
+bool env_bool(const char* name, bool& out) {
+    const char* val = std::getenv(name);
+    if (val == nullptr || *val == '\0') {
+        return false;
+    }
+    const std::string low = to_lower(val);
+    if (low == "1" || low == "true" || low == "yes" || low == "on") {
+        out = true;
+        return true;
+    }
+    if (low == "0" || low == "false" || low == "no" || low == "off") {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 LogLevel parse_log_level(const std::string& level_str) {
@@ -113,6 +130,13 @@ ServerConfig ServerConfig::from_env() {
     }
     if (env_u64("NANOZIP_THREADS", val)) {
         cfg.threads = static_cast<uint32_t>(val);
+    }
+    if (env_u64("NANOZIP_RATE_LIMIT", val)) {
+        cfg.rate_limit_per_min = static_cast<std::size_t>(val);
+    }
+    bool trust = false;
+    if (env_bool("NANOZIP_TRUST_PROXY", trust)) {
+        cfg.trust_proxy = trust;
     }
     if (const char* lvl = std::getenv("NANOZIP_LOG"); lvl != nullptr && *lvl != '\0') {
         cfg.log_level = parse_log_level(lvl);

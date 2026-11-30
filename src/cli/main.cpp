@@ -23,7 +23,7 @@ void print_help() {
               << "  nanozip verify <file.nzip> [--password PW]\n"
               << "  nanozip bench <file>\n"
               << "  nanozip adaptive <file>\n"
-              << "  nanozip serve [--port 8080] [--host 127.0.0.1] [--max-upload MB] [--block-size KB] [--threads N] [--home DIR] [--log info]\n"
+              << "  nanozip serve [--port 8080] [--host 127.0.0.1] [--max-upload MB] [--block-size KB] [--threads N] [--home DIR] [--web-dir DIR] [--rate-limit N] [--trust-proxy] [--log info]\n"
               << "  nanozip --version | --help\n";
 }
 
@@ -334,6 +334,15 @@ int main(int argc, char** argv) {
                 cfg.home_dir = argv[++i];
             } else if (arg == "--web-dir" && i + 1 < argc) {
                 cfg.web_dir = nanozip::server::resolve_web_dir(argv[++i]);
+            } else if (arg == "--rate-limit" && i + 1 < argc) {
+                uint32_t rl = 0;
+                if (!parse_u32(argv[++i], rl)) {
+                    std::cerr << "Invalid --rate-limit value\n";
+                    return 2;
+                }
+                cfg.rate_limit_per_min = rl;
+            } else if (arg == "--trust-proxy") {
+                cfg.trust_proxy = true;
             } else if (arg == "--log" && i + 1 < argc) {
                 cfg.log_level = nanozip::server::parse_log_level(argv[++i]);
             } else {

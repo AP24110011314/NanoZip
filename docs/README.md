@@ -34,6 +34,7 @@ All implementation phases (Phases 0–8) are complete. Release (`-O3` + LTO) and
 | `docs/IMPLEMENTATION_PLAN.md` | Phase-by-phase build plan with tasks and acceptance checks |
 | `docs/TESTING.md` | Test strategy, edge cases, benchmarks |
 | `docs/SETUP_MACOS.md` | Toolchain install, build, run, port notes |
+| `docs/DEPLOY_AWS_EC2.md` | AWS EC2 Docker Compose, Caddy HTTPS, and ECS deployment guide |
 | `docs/SECURITY.md` | Threat model and hardening checklist |
 | `docs/REPORT_GUIDE.md` | Report outline, demo script, viva questions |
 

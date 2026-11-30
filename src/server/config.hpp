@@ -29,6 +29,7 @@ struct ServerConfig {
     std::size_t max_concurrent_jobs = 4;
     std::size_t rate_limit_per_min = 30;
     uint32_t job_ttl_seconds = 1800;
+    bool trust_proxy = false;
 
     [[nodiscard]] static ServerConfig from_env();
     [[nodiscard]] Error validate() const;

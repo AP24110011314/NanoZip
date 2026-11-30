@@ -549,3 +549,61 @@ TEST_CASE("Phase 5 analyze, hexview, history, benchmark, and static UI routes",
     srv.stop();
     fs::remove_all(home);
 }
+
+TEST_CASE("Reverse proxy trust_proxy honors rightmost X-Forwarded-For and X-Forwarded-Host",
+          "[api][proxy]") {
+    const fs::path home = fs::temp_directory_path() / "nanozip_api_proxy_test";
+    fs::remove_all(home);
+
+    nanozip::server::ServerConfig cfg;
+    cfg.host = "0.0.0.0";
+    cfg.port = 0;
+    cfg.home_dir = home.string();
+    cfg.web_dir = std::string(NANOZIP_SOURCE_DIR) + "/web";
+    cfg.log_level = nanozip::server::LogLevel::Error;
+    cfg.rate_limit_per_min = 1;
+    cfg.trust_proxy = true;
+
+    nanozip::server::HttpServer srv(cfg);
+    REQUIRE(srv.bind().ok());
+    srv.start_async();
+
+    httplib::Client client("127.0.0.1", srv.actual_port());
+    client.set_read_timeout(10, 0);
+
+    // Client 1 behind proxy succeeds on first POST with X-Forwarded-Host matching Origin
+    httplib::Headers c1_hdrs = {
+        {"Origin", "https://nanozip.example.com"},
+        {"X-Forwarded-Host", "nanozip.example.com"},
+        {"X-Forwarded-For", "198.51.100.99, 203.0.113.10"},
+    };
+    const auto r1 = client.Post("/api/v1/estimate", c1_hdrs,
+                                httplib::MultipartFormDataItems{{"text", "AAAAABBBB", "", ""}});
+    REQUIRE(r1);
+    REQUIRE(r1->status == 200);
+
+    // Same rightmost X-Forwarded-For IP hits rate limit (429) even if spoofed earlier hop changes
+    httplib::Headers c1_spoof = {
+        {"Origin", "https://nanozip.example.com"},
+        {"X-Forwarded-Host", "nanozip.example.com"},
+        {"X-Forwarded-For", "192.0.2.55, 203.0.113.10"},
+    };
+    const auto r2 = client.Post("/api/v1/estimate", c1_spoof,
+                                httplib::MultipartFormDataItems{{"text", "AAAAABBBB", "", ""}});
+    REQUIRE(r2);
+    REQUIRE(r2->status == 429);
+
+    // Different rightmost X-Forwarded-For IP gets its own bucket (200)
+    httplib::Headers c2_hdrs = {
+        {"Origin", "https://nanozip.example.com"},
+        {"X-Forwarded-Host", "nanozip.example.com"},
+        {"X-Forwarded-For", "203.0.113.20"},
+    };
+    const auto r3 = client.Post("/api/v1/estimate", c2_hdrs,
+                                httplib::MultipartFormDataItems{{"text", "AAAAABBBB", "", ""}});
+    REQUIRE(r3);
+    REQUIRE(r3->status == 200);
+
+    srv.stop();
+    fs::remove_all(home);
+}

@@ -63,7 +63,7 @@ cmake --build build-asan
 ## Documentation & Results
 
 - [Documentation Overview](docs/README.md)
-- [macOS Setup Guide](docs/SETUP_MACOS.md)
+- [macOS Setup Guide](docs/SETUP_MACOS.md) & [AWS EC2 Deployment Guide](docs/DEPLOY_AWS_EC2.md)
 - [Architecture](docs/ARCHITECTURE.md) & [Binary Format (`.nzip` / `.nzar`)](docs/FILE_FORMAT.md)
 - [REST API Reference](docs/API.md) & [Security Notes](docs/SECURITY.md)
 - [Benchmark & Corpus Regression Results](bench/results.md)

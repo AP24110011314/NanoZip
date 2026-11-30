@@ -11,11 +11,15 @@
 #include "server/benchmark.hpp"
 #include "server/http_server.hpp"
 
+#include <atomic>
+#include <chrono>
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <thread>
 
 namespace nanozip::cli {
 
@@ -566,6 +570,31 @@ int cmd_bench(const std::string& path) {
     return 0;
 }
 
+namespace {
+
+volatile std::sig_atomic_t g_serve_stop_signal = 0;
+
+void handle_serve_signal(int sig) { g_serve_stop_signal = sig; }
+
+struct ScopedSignalHandlers {
+    using HandlerFn = void (*)(int);
+    HandlerFn prev_int = SIG_DFL;
+    HandlerFn prev_term = SIG_DFL;
+
+    ScopedSignalHandlers() {
+        g_serve_stop_signal = 0;
+        prev_int = std::signal(SIGINT, handle_serve_signal);
+        prev_term = std::signal(SIGTERM, handle_serve_signal);
+    }
+
+    ~ScopedSignalHandlers() {
+        std::signal(SIGINT, prev_int);
+        std::signal(SIGTERM, prev_term);
+    }
+};
+
+}  // namespace
+
 int cmd_serve(const nanozip::server::ServerConfig& config) {
     if (config.host != "127.0.0.1" && config.host != "::1" && config.host != "localhost") {
         std::cerr << "Warning: Binding to '" << config.host
@@ -579,11 +608,30 @@ int cmd_serve(const nanozip::server::ServerConfig& config) {
         return exit_code_for(bind_err.code);
     }
 
+    ScopedSignalHandlers sig_guard;
+    std::atomic<bool> listen_done{false};
+    std::thread sig_watcher([&srv, &listen_done]() {
+        while (!listen_done.load()) {
+            if (g_serve_stop_signal != 0) {
+                srv.stop();
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    });
+
     std::cout << "NanoZip web server running at " << srv.base_url() << '\n'
               << "Open http://localhost:" << srv.actual_port() << " in your browser.\n"
               << "Press Ctrl+C to stop.\n"
               << std::flush;
     srv.listen_blocking();
+    listen_done.store(true);
+    if (sig_watcher.joinable()) {
+        sig_watcher.join();
+    }
+    if (g_serve_stop_signal != 0) {
+        std::cout << "\nNanoZip web server stopped cleanly.\n" << std::flush;
+    }
     return 0;
 }
 

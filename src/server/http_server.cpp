@@ -169,6 +169,16 @@ json stats_to_json(const Stats& s) {
                 {"throughputMBps", s.throughput_mbps}};
 }
 
+std::string trim_ascii(std::string s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) {
+        s.erase(s.begin());
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) {
+        s.pop_back();
+    }
+    return s;
+}
+
 std::string extract_authority_from_origin(const std::string& origin) {
     const std::size_t scheme_pos = origin.find("://");
     if (scheme_pos == std::string::npos) {
@@ -542,6 +552,12 @@ bool HttpServer::check_same_origin(const httplib::Request& req, httplib::Respons
     }
     const std::string origin_auth = extract_authority_from_origin(req.get_header_value("Origin"));
     const std::string host_hdr = req.get_header_value("Host");
+    const std::string xfh_raw = config_.trust_proxy ? req.get_header_value("X-Forwarded-Host") : "";
+    std::string xfh_hdr;
+    if (!xfh_raw.empty()) {
+        const std::size_t comma = xfh_raw.find(',');
+        xfh_hdr = trim_ascii(comma == std::string::npos ? xfh_raw : xfh_raw.substr(0, comma));
+    }
     const std::string port_str = std::to_string(actual_port_);
     const bool loopback_only =
         (config_.host == "127.0.0.1" || config_.host == "::1" || config_.host == "localhost");
@@ -554,7 +570,8 @@ bool HttpServer::check_same_origin(const httplib::Request& req, httplib::Respons
             return true;
         }
     } else if (is_loopback_origin || origin_auth == config_.host + ":" + port_str ||
-               (!host_hdr.empty() && origin_auth == host_hdr)) {
+               (!host_hdr.empty() && origin_auth == host_hdr) ||
+               (!xfh_hdr.empty() && origin_auth == xfh_hdr)) {
         return true;
     }
 
@@ -567,7 +584,23 @@ bool HttpServer::check_rate_limit(const httplib::Request& req, httplib::Response
     if (config_.rate_limit_per_min == 0) {
         return true;
     }
-    const std::string ip = req.remote_addr.empty() ? "local" : req.remote_addr;
+    std::string ip = req.remote_addr.empty() ? "local" : req.remote_addr;
+    if (config_.trust_proxy) {
+        if (req.has_header("X-Forwarded-For")) {
+            const std::string xff = req.get_header_value("X-Forwarded-For");
+            // Take the rightmost entry added by the trusted local proxy/ALB to resist header spoofing.
+            const std::size_t comma = xff.rfind(',');
+            std::string candidate = trim_ascii((comma == std::string::npos) ? xff : xff.substr(comma + 1));
+            if (!candidate.empty()) {
+                ip = std::move(candidate);
+            }
+        } else if (req.has_header("X-Real-IP")) {
+            std::string real_ip = trim_ascii(req.get_header_value("X-Real-IP"));
+            if (!real_ip.empty()) {
+                ip = std::move(real_ip);
+            }
+        }
+    }
     const auto now = std::chrono::steady_clock::now();
     const auto cutoff = now - std::chrono::minutes(1);
 

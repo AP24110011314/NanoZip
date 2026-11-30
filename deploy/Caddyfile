@@ -1,0 +1,5 @@
+{$NANOZIP_SITE_ADDRESS} {
+	reverse_proxy nanozip:8080 {
+		flush_interval -1
+	}
+}
